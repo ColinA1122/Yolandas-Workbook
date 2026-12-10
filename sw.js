@@ -1,9 +1,10 @@
 // Yolanda's Workbook service worker: lets the app open offline and install on a phone or computer.
-const V = 'workbook-v1';
-const SHELL = ['./', './index.html', './styles.css', './app.js', './books.js', './config.js', './manifest.webmanifest', './icon.svg', './icon-180.png', './icon-192.png', './icon-512.png'];
+const V = 'workbook-v2';
+const SHELL = ['./', './index.html', './styles.css', './app.js', './books.js', './bank.js', './config.js', './manifest.webmanifest', './icon.svg', './icon-180.png', './icon-192.png', './icon-512.png'];
 
 self.addEventListener('install', e => {
-  e.waitUntil(caches.open(V).then(c => c.addAll(SHELL)));
+  // one file at a time, so a missing file (like an icon not uploaded yet) doesn't stop the rest
+  e.waitUntil(caches.open(V).then(c => Promise.all(SHELL.map(u => c.add(u).catch(() => { })))));
   self.skipWaiting();
 });
 
