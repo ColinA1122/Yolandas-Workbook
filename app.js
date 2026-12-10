@@ -1,9 +1,10 @@
-// Yolanda's Workbook: screens, sign-in and Firebase sync. The math lives in books.js.
+// Yolanda's Workbook: screens, sign-in and Firebase sync. The math lives in books.js, the bank in bank.js.
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/13.2.0/firebase-app.js';
 import { getAuth, GoogleAuthProvider, signInWithPopup, signInWithRedirect, getRedirectResult, onAuthStateChanged, signOut } from 'https://www.gstatic.com/firebasejs/13.2.0/firebase-auth.js';
 import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager, doc, collection, onSnapshot, setDoc, deleteDoc, getDoc, writeBatch } from 'https://www.gstatic.com/firebasejs/13.2.0/firebase-firestore.js';
 import { firebaseConfig, BOOK } from './config.js';
 import * as B from './books.js';
+import * as K from './bank.js';
 
 // ---------- helpers ----------
 const $ = s => document.querySelector(s);
@@ -11,15 +12,19 @@ const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': 
 const fmt = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' });
 const money = n => fmt.format(B.r2(n));
 const dt = s => { const [y, m, d] = String(s).split('-').map(Number); return new Date(y, (m || 1) - 1, d || 1) };
-const fdate = s => dt(s).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-const fdateY = s => dt(s).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+const fdate = s => s ? dt(s).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : '';
+const fdateY = s => s ? dt(s).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : '';
+const fdateL = s => s ? dt(s).toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' }) : '';
 const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
-const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
-const KINDS = ['income', 'expense', 'trip'];
+const plural = (n, w, ws) => `${n} ${n === 1 ? w : (ws || w + 's')}`;
+const today = () => B.todayStr();
+const KINDS = ['income', 'expense', 'trip', 'clients', 'bills', 'taxpay', 'gifts', 'bank'];
 
 // ---------- state ----------
-const D = { income: [], expense: [], trip: [], settings: { biz: '', setAside: 25, rates: {} } };
-const ui = { view: 'home', year: new Date().getFullYear(), q: '', cat: '', flt: '', incMode: 'list', loaded: 0, user: null };
+const D = { settings: { biz: '', setAside: 25, rates: {}, services: [], rules: {} } };
+for (const k of KINDS) D[k] = [];
+const ui = { view: 'home', arg: '', year: new Date().getFullYear(), q: '', cat: '', flt: '', incMode: 'list', expMode: 'list', bankTab: 'review', rep: 'pl', period: 'year', from: '', to: '', loaded: new Set(), user: null };
+let bankPriv = null; // { access, accounts, lastSync, since } — the SimpleFIN link, kept out of backups
 const meta = {};
 
 // ---------- Firebase ----------
@@ -32,6 +37,8 @@ if (configured) {
 }
 const ref = (kind, id) => doc(fdb, 'books', BOOK, kind, id);
 const bookRef = () => doc(fdb, 'books', BOOK);
+const privRef = () => doc(fdb, 'books', BOOK, 'private', 'bank');
+const ready = () => ui.loaded.size >= KINDS.length + 1;
 
 function gate(on, msg, showOut) {
   $('#gate').hidden = !on;
@@ -44,7 +51,7 @@ function syncText() {
   const t = !m.length ? 'Connecting…' : m.some(x => x.hasPendingWrites) ? (m.some(x => x.fromCache) ? 'Saved on this device, will sync when online' : 'Saving…') : m.some(x => x.fromCache) ? 'Offline: showing saved copy' : 'All changes saved';
   $('#sync').textContent = t;
 }
-let unsubs = [];
+let unsubs = [], afterLoadDone = false;
 function start(user) {
   ui.user = user;
   const fail = e => {
@@ -52,27 +59,49 @@ function start(user) {
     else toast('Could not load your books: ' + (e && (e.code || e.message)));
   };
   unsubs.push(onSnapshot(bookRef(), { includeMetadataChanges: true }, s => {
-    meta.book = s.metadata; if (s.exists()) D.settings = { ...D.settings, ...s.data() }; render();
+    meta.book = s.metadata; if (s.exists()) D.settings = { ...D.settings, ...s.data() }; ui.loaded.add('book'); changed();
   }, fail));
+  unsubs.push(onSnapshot(privRef(), s => { bankPriv = s.exists() ? s.data() : null; changed() }, () => { }));
   for (const k of KINDS) unsubs.push(onSnapshot(collection(fdb, 'books', BOOK, k), { includeMetadataChanges: true }, s => {
-    meta[k] = s.metadata; D[k] = s.docs.map(d => ({ ...d.data(), id: d.id })); ui.loaded |= 1 << KINDS.indexOf(k); render();
+    meta[k] = s.metadata; D[k] = s.docs.map(d => ({ ...d.data(), id: d.id })); ui.loaded.add(k); changed();
   }, fail));
 }
-function stop() { for (const u of unsubs) u(); unsubs = []; for (const k in meta) delete meta[k]; KINDS.forEach(k => D[k] = []); ui.loaded = 0 }
+function stop() { for (const u of unsubs) u(); unsubs = []; for (const k in meta) delete meta[k]; KINDS.forEach(k => D[k] = []); ui.loaded.clear(); afterLoadDone = false; bankPriv = null }
+// runs whenever data arrives
+function changed() {
+  render();
+  if (!ready()) return;
+  addDueBills();
+  if (!afterLoadDone) { afterLoadDone = true; autoSync() }
+}
 
 const saveErr = e => toast('That change could not be saved: ' + (e && (e.code || e.message)));
-function put(kind, item) {
-  const i = D[kind].findIndex(x => x.id === item.id); if (i >= 0) D[kind][i] = item; else D[kind].push(item);
-  render(); setDoc(ref(kind, item.id), item).catch(saveErr);
+function put(kind, item, quiet) {
+  const l = D[kind], i = l.findIndex(x => x.id === item.id); if (i >= 0) l[i] = item; else l.push(item);
+  if (!quiet) render();
+  setDoc(ref(kind, item.id), item).catch(saveErr);
 }
+function del(kind, id) { D[kind] = D[kind].filter(x => x.id !== id); deleteDoc(ref(kind, id)).catch(saveErr) }
+// delete with an Undo; also tidies the records that point at this one
 function remove(kind, id) {
   const item = D[kind].find(x => x.id === id); if (!item) return;
-  D[kind] = D[kind].filter(x => x.id !== id); render();
-  deleteDoc(ref(kind, id)).catch(saveErr);
+  const undo = [[kind, item]];
+  del(kind, id);
   if (kind === 'expense' && item.photo) deleteDoc(ref('receipts', id)).catch(() => { });
-  toast('Deleted.', () => put(kind, item));
+  if (kind === 'expense' && item.billId) { const b = D.bills.find(x => x.id === item.billId); if (b) { undo.push(['bills', b]); put('bills', { ...b, skip: [...new Set([...(b.skip || []), B.ymOf(item.date)])] }, true) } }
+  for (const t of D.bank.filter(t => t.link === id)) { undo.push(['bank', t]); put('bank', { ...t, status: 'review', link: '' }, true) }
+  if (kind === 'income' && item.giftId) { const g = D.gifts.find(x => x.id === item.giftId); if (g) { undo.push(['gifts', g]); put('gifts', { ...g, used: (g.used || []).filter(u => u.incomeId !== id) }, true) } }
+  render();
+  toast('Deleted.', () => { for (const [k, x] of undo) put(k, x, true); render() });
 }
-function putSettings() { render(); setDoc(bookRef(), { ...D.settings }, { merge: true }).catch(saveErr) }
+function putSettings(patch) { D.settings = { ...D.settings, ...patch }; render(); setDoc(bookRef(), patch, { merge: true }).catch(saveErr) }
+
+// monthly bills add themselves once their day comes
+function addDueBills() {
+  const due = B.dueBills(D.bills, D.expense, today());
+  for (const x of due) put('expense', x, true);
+  if (due.length) { render(); toast(`Added ${plural(due.length, 'monthly bill')}.`) }
+}
 
 // ---------- toast ----------
 let toastT;
@@ -121,40 +150,113 @@ async function showReceipt(id) {
   } catch (e) { const box = $('#rcp'); if (box) box.innerHTML = '<p class="empty">The photo could not be loaded. Check the internet connection.</p>' }
 }
 
+// ---------- bank ----------
+let syncing = false;
+async function syncBank(manual) {
+  if (!bankPriv || !bankPriv.access || syncing) return;
+  syncing = true; render();
+  try {
+    const since = bankPriv.lastSync ? B.addDays(bankPriv.lastSync.slice(0, 10), -7) : (bankPriv.since || B.addDays(today(), -60));
+    const j = await K.fetchAccounts(bankPriv.access, since);
+    const summ = K.summary(j), old = bankPriv.accounts || [];
+    const accounts = summ.map(a => ({ ...a, use: (old.find(o => o.key === a.key) || { use: true }).use !== false }));
+    let added = 0;
+    const have = new Set(D.bank.map(t => t.id));
+    for (const a of j.accounts) {
+      const info = accounts.find(x => x.key === K.keyOf(a)); if (!info || !info.use) continue;
+      for (const t of K.fromSimplefin(a, info.name)) if (!have.has(t.id) && t.date >= (bankPriv.since || '0')) { put('bank', { ...t, status: 'review', link: '', ts: Date.now() }, true); added++ }
+    }
+    bankPriv = { ...bankPriv, accounts, lastSync: new Date().toISOString() };
+    await setDoc(privRef(), bankPriv);
+    if (manual || added) toast(added ? `${plural(added, 'new bank transaction')} to review.` : 'Up to date. No new bank transactions.');
+    if (j.errors.length) toast('The bank said: ' + j.errors.join(' · '));
+  } catch (e) { if (manual) toast(e.message) }
+  finally { syncing = false; render() }
+}
+function autoSync() { if (bankPriv && bankPriv.access && (!bankPriv.lastSync || Date.now() - Date.parse(bankPriv.lastSync) > 12 * 3600e3)) syncBank(false) }
+async function connectBank(token, since) {
+  try {
+    toast('Connecting to your bank…');
+    const access = await K.claim(token);
+    bankPriv = { access, accounts: [], lastSync: '', since: since || B.addDays(today(), -60) };
+    await setDoc(privRef(), bankPriv);
+    await syncBank(true);
+  } catch (e) { toast(e.message) }
+}
+const learn = (t, what) => { const n = K.normDesc(t.desc); if (n) putSettings({ rules: { ...(D.settings.rules || {}), [n]: what } }) };
+function bankAct(id, action, cat) {
+  const t = D.bank.find(x => x.id === id); if (!t) return;
+  if (action === 'expense') {
+    if (!B.CAT[cat]) return toast('Choose a category first.');
+    const x = K.toExpense(t, cat); put('expense', x, true); put('bank', { ...t, status: 'expense', link: x.id }, true); learn(t, cat);
+  } else if (action === 'match') {
+    const m = K.findMatch(t, D); if (!m) return;
+    put('expense', { ...m, bankId: t.id }, true); put('bank', { ...t, status: 'match', link: m.id }, true);
+  } else if (action === 'income') {
+    const x = B.clean('income', { id: 'bk_' + t.id.slice(-60), date: t.date, client: K.niceName(t.desc), service: 'Other income', amount: t.amount, tip: 0, method: 'Bank deposit' });
+    put('income', x, true); put('bank', { ...t, status: 'income', link: x.id }, true); learn(t, 'income');
+  } else { put('bank', { ...t, status: action, link: '' }, true); learn(t, action) }
+  render();
+}
+function bankUndo(id) {
+  const t = D.bank.find(x => x.id === id); if (!t) return;
+  if (t.status === 'expense' || t.status === 'income') del(t.status, t.link);
+  if (t.status === 'match') { const m = D.expense.find(x => x.id === t.link); if (m) { const c = { ...m }; delete c.bankId; put('expense', c, true) } }
+  put('bank', { ...t, status: 'review', link: '' });
+}
+
 // ---------- rendering ----------
 const T = () => B.totals(D, ui.year);
 function years() {
   const s = new Set([new Date().getFullYear(), ui.year]);
-  for (const k of KINDS) for (const x of D[k]) { const y = B.yearOf(x.date); if (y) s.add(y) }
+  for (const k of ['income', 'expense', 'trip']) for (const x of D[k]) { const y = B.yearOf(x.date); if (y) s.add(y) }
   return [...s].sort((a, b) => b - a);
 }
+const reviewCount = () => D.bank.filter(t => t.status === 'review').length;
 function render() {
   document.title = D.settings.biz ? `${D.settings.biz} · Workbook` : "Yolanda's Workbook";
   $('#bizName').textContent = D.settings.biz || "Yolanda's Workbook";
   syncText();
   $('#yearSel').innerHTML = years().map(y => `<option${y === ui.year ? ' selected' : ''}>${y}</option>`).join('');
+  const rc = reviewCount();
+  for (const b of document.querySelectorAll('[data-badge=bank]')) { b.textContent = rc || ''; b.hidden = !rc }
   for (const a of document.querySelectorAll('[data-nav]')) {
-    const on = a.dataset.nav === ui.view || (a.dataset.nav === 'more' && ['trip', 'tax', 'settings', 'more'].includes(ui.view) && a.closest('.bnav'));
+    const v = ui.view === 'client' ? 'income' : ui.view;
+    const on = a.dataset.nav === v || (a.dataset.nav === 'more' && ['trip', 'tax', 'settings', 'more', 'bank', 'reports', 'gifts'].includes(v) && a.closest('.bnav'));
     on ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current');
   }
   const v = $('#view');
-  if (ui.loaded !== 7) { v.innerHTML = '<p class="empty">Opening your books…</p>'; return }
+  if (!ready()) { v.innerHTML = '<p class="empty">Opening your books…</p>'; return }
+  const keep = document.activeElement && document.activeElement.id && v.contains(document.activeElement) ? document.activeElement.id : '';
   v.innerHTML = (VIEWS[ui.view] || home)();
   // phone tables: give each cell its column name so rows read as little cards
   for (const tb of v.querySelectorAll('table.stack')) { const hd = [...tb.rows[0].cells].map(c => c.textContent); for (const tr of tb.querySelectorAll('tbody tr, tfoot tr')) { let i = 0; for (const c of tr.cells) { c.dataset.l = hd[i] || ''; i += c.colSpan } } }
-  if (refocus) { refocus = false; const q = $('#q'); if (q) { q.focus(); q.setSelectionRange(q.value.length, q.value.length) } }
+  if (refocus || keep === 'q') { refocus = false; const q = $('#q'); if (q) { q.focus(); q.setSelectionRange(q.value.length, q.value.length) } }
 }
 let refocus = false;
 
+const pill = (txt, cls = '') => `<span class="pill ${cls}">${esc(txt)}</span>`;
+const seg = (act, cur, opts) => `<div class="seg" role="group">${opts.map(([v, l]) => `<button type="button" data-a="${act}" data-m="${v}" aria-pressed="${cur === v}">${l}</button>`).join('')}</div>`;
+
+// ----- Home -----
+function todoItems() {
+  const out = [];
+  const rc = reviewCount(); if (rc) out.push(['#bank', `${plural(rc, 'bank transaction')} to review`, 'Tap to sort them into business or personal']);
+  const unpaid = D.income.filter(x => !B.isPaid(x)); if (unpaid.length) out.push(['#income', `${plural(unpaid.length, 'client')} still owe${unpaid.length === 1 ? 's' : ''} you ${money(unpaid.reduce((s, x) => s + (+x.amount || 0), 0))}`, 'Mark them paid when the money comes in']);
+  const nt = B.nextTaxDue(D, today()); if (nt) out.push(['#tax', nt.status === 'late' || nt.daysLeft < 0 ? `Estimated tax for ${nt.label} was due ${fdate(nt.due)}` : `Estimated tax due ${fdateL(nt.due)}`, `Suggested payment ${money(nt.left)}`]);
+  const nr = B.inYear(D.expense, ui.year).filter(x => !x.receipt).length; if (nr) out.push(['#expense', `${plural(nr, 'expense')} without a receipt`, 'Snap a photo of each receipt', 'noReceipt']);
+  return out;
+}
 function home() {
   const t = T(), y = ui.year, now = new Date(), M = B.months(D, y), mx = Math.max(1, ...M.inc, ...M.out), pct = +D.settings.setAside || 0;
   const rows = B.MONTHS.map((m, i) => `<div class="mo${y === now.getFullYear() && i === now.getMonth() ? ' cur' : ''}"><span class="m">${m}</span><div class="bars"><div class="bar1" style="width:${M.inc[i] / mx * 100}%"></div><div class="bar1 o" style="width:${M.out[i] / mx * 100}%"></div></div><div class="vv"><b class="pos">${money(M.inc[i])}</b><br>${money(M.out[i])}</div></div>`).join('');
   const all = [
-    ...B.inYear(D.income, y).map(x => ({ d: x.date, ts: x.ts, w: x.client || 'Client', s: x.service || 'Session', a: B.incAmt(x), k: 1 })),
-    ...B.inYear(D.expense, y).map(x => ({ d: x.date, ts: x.ts, w: x.vendor || 'Expense', s: (B.CAT[x.cat] || B.CAT.other)[1], a: +x.amount || 0, k: -1 })),
+    ...B.inYear(B.paidIncome(D.income), y).map(x => ({ d: x.date, ts: x.ts, w: x.client || 'Client', s: x.service || 'Session', a: B.incAmt(x), k: 1 })),
+    ...B.inYear(D.expense, y).map(x => ({ d: x.date, ts: x.ts, w: x.vendor || 'Expense', s: B.catName(x.cat), a: +x.amount || 0, k: -1 })),
     ...B.inYear(D.trip, y).map(x => ({ d: x.date, ts: x.ts, w: x.purpose || 'Business trip', s: plural(+x.miles || 0, 'mile'), a: null, k: 0 }))]
-    .sort((a, b) => String(b.d).localeCompare(String(a.d)) || (b.ts || 0) - (a.ts || 0)).slice(0, 8);
-  const noRec = B.inYear(D.expense, y).filter(x => !x.receipt).length;
+    .sort((a, b) => String(b.d).localeCompare(String(a.d)) || (b.ts || 0) - (a.ts || 0)).slice(0, 7);
+  const todo = todoItems();
+  const cats = B.spendingByCat(D, `${y}-01-01`, `${y}-12-31`).slice(0, 6), cmax = Math.max(1, ...cats.map(c => c.amt));
   return `<section class="hero">
     <div class="tot">
       <div class="t big"><div class="k">Profit so far in ${y}</div><div class="v">${money(t.profit)}</div><div class="s">${t.profit > 0 && pct ? `Set aside about ${money(t.profit * pct / 100)} for taxes (${pct}%)` : 'After expenses and mileage'}</div></div>
@@ -164,136 +266,325 @@ function home() {
     </div>
     <div class="acts"><button class="bigb" data-new="income">+ Record a session</button><button class="bigb alt" data-new="expense">+ Add an expense</button><button class="bigb alt" data-new="trip">+ Log a business trip</button></div>
   </section>
+  <section class="todo card"><h2>${todo.length ? 'Needs your attention' : 'You’re all caught up'}</h2>
+    ${todo.length ? todo.map(([href, a, b, act]) => `<a class="todoi" href="${href}"${act ? ` data-a="${act}"` : ''}><span><b>${esc(a)}</b><span class="hint">${esc(b)}</span></span><span aria-hidden="true">›</span></a>`).join('') : '<p class="hint">Nothing to review right now. Nice work.</p>'}
+  </section>
   <div class="grid2"><section><h2>${y} month by month</h2><p class="lead">Money in compared with money spent each month.</p>
-    <div class="key"><span><i style="background:var(--lav)"></i>Money in</span><span><i style="background:var(--coral)"></i>Expenses</span></div>${rows}</section>
-  <section><h2>Recent activity</h2><p class="lead">${plural(t.sessions, 'session')} recorded in ${y}${t.sessions ? `, averaging ${money(t.inc / t.sessions)} each` : ''}.</p>
+    <div class="key"><span><i style="background:var(--lav)"></i>Money in</span><span><i style="background:var(--coral)"></i>Expenses</span></div>${rows}
+    ${cats.length ? `<h2 style="margin-top:28px">Where the money went</h2><p class="lead">Your biggest expense categories in ${y}.</p>${cats.map(c => `<div class="hb"><span>${esc(B.catShort(c.cat))}</span><span class="hbt"><i style="width:${c.amt / cmax * 100}%"></i></span><b>${money(c.amt)}</b></div>`).join('')}` : ''}</section>
+  <section><h2>Recent activity</h2><p class="lead">${plural(t.sessions, 'paid session')} in ${y}${t.sessions ? `, averaging ${money(t.inc / t.sessions)} each` : ''}.</p>
     <div class="card">${all.length ? all.map(a => `<div class="act"><div><div>${esc(a.w)}</div><div class="w">${fdate(a.d)} · ${esc(a.s)}</div></div><div class="a ${a.k > 0 ? 'pos' : a.k < 0 ? 'neg' : ''}">${a.a == null ? '' : (a.k > 0 ? '+' : '−') + money(a.a)}</div></div>`).join('') : '<p class="empty">Nothing recorded for this year yet. Tap + to add your first session or expense.</p>'}</div>
-    ${noRec ? `<div class="note"><b>${plural(noRec, 'expense')} without a receipt.</b> Keep a receipt for anything you deduct; you can snap a photo of it right in the app. <a href="#expense" data-a="noReceipt">Show them</a></div>` : ''}
-    <div class="note">Tip: record each session the day it happens, and log card fees from Square or similar apps as an expense.</div></section></div>`;
+    <div class="note">Tip: record each session the day it happens. Card fees from Square or similar apps count as an expense.</div></section></div>`;
 }
 
 const ops = (k, id) => `<td class="ops"><button class="rb" data-edit="${k}" data-id="${esc(id)}">Edit</button> <button class="rb del" data-del="${k}" data-id="${esc(id)}">Delete</button></td>`;
 const match = (x, fs) => !ui.q || fs.some(f => String(x[f] || '').toLowerCase().includes(ui.q.toLowerCase()));
 const search = (ph, extra = '') => `<div class="tools"><input id="q" type="search" placeholder="${ph}" value="${esc(ui.q)}" aria-label="Search">${extra}</div>`;
 
+// ----- Sessions & clients -----
 function incomeV() {
-  const seg = `<div class="seg" role="group" aria-label="View"><button data-a="incMode" data-m="list" aria-pressed="${ui.incMode === 'list'}">Sessions</button><button data-a="incMode" data-m="clients" aria-pressed="${ui.incMode === 'clients'}">Clients</button></div>`;
+  const sg = seg('incMode', ui.incMode, [['list', 'Sessions'], ['clients', 'Clients']]);
   if (ui.incMode === 'clients') {
-    const cl = B.clients(D).filter(c => !ui.q || c.name.toLowerCase().includes(ui.q.toLowerCase()));
-    return `<h2>Clients</h2><p class="lead">Everyone you've recorded a session for, most recent first.</p>${seg}${search('Search clients')}
+    const all = B.clients(D), cl = all.filter(c => !ui.q || c.name.toLowerCase().includes(ui.q.toLowerCase()));
+    const away = all.filter(c => c.visits >= 2 && c.last && B.daysBetween(c.last, today()) > 60).slice(0, 8);
+    return `<h2>Clients</h2><p class="lead">Everyone you've seen, most recent first. Tap a name for their history and contact details.</p>${sg}
+    ${away.length ? `<div class="note" style="margin:0 0 16px"><b>Haven’t been in for a while:</b> ${away.map(c => `<a href="#client:${esc(c.key)}">${esc(c.name)}</a> (${fdate(c.last)})`).join(', ')}</div>` : ''}
+    ${search('Search clients', '<button class="btn ghost" data-a="newClient">+ Add a client</button>')}
     ${cl.length ? `<div class="scroll"><table class="stack"><thead><tr><th>Client</th><th>Last visit</th><th class="num">Visits</th><th class="num">Total paid</th><th></th></tr></thead><tbody>
-    ${cl.map(c => `<tr><td>${esc(c.name)}</td><td>${fdateY(c.last)}</td><td class="num">${c.visits}</td><td class="num">${money(c.total)}</td><td class="ops"><button class="rb" data-a="bookAgain" data-c="${esc(c.name)}">Record a session</button></td></tr>`).join('')}</tbody></table></div>`
+    ${cl.map(c => `<tr><td><a href="#client:${esc(c.key)}" class="cl">${esc(c.name)}</a>${c.owed ? ` ${pill('Owes ' + money(c.owed), 'warn')}` : ''}</td><td>${c.last ? fdateY(c.last) : '—'}</td><td class="num">${c.visits}</td><td class="num">${money(c.total)}</td><td class="ops"><button class="rb" data-a="bookAgain" data-c="${esc(c.name)}">Record a session</button></td></tr>`).join('')}</tbody></table></div>`
       : `<p class="empty">${ui.q ? 'No matches.' : 'Clients appear here once you record sessions.'}</p>`}`;
   }
-  const l = B.inYear(D.income, ui.year).filter(x => match(x, ['client', 'service', 'method', 'note'])).sort(B.byDate).reverse();
+  const unpaid = D.income.filter(x => !B.isPaid(x)).sort(B.byDate);
+  const l = B.inYear(B.paidIncome(D.income), ui.year).filter(x => match(x, ['client', 'service', 'method', 'note'])).sort(B.byDate).reverse();
   const tips = l.reduce((a, x) => a + (+x.tip || 0), 0), tot = l.reduce((a, x) => a + B.incAmt(x), 0);
-  return `<h2>Sessions &amp; income</h2><p class="lead">Every payment you received in ${ui.year}. Tips count as income too.</p>${seg}
-  ${search('Search clients, services, notes')}
+  return `<h2>Sessions &amp; income</h2><p class="lead">Every payment you received in ${ui.year}. Tips count as income too.</p>${sg}
+  ${unpaid.length ? `<section class="card warnbox"><h3>Not paid yet</h3>${unpaid.map(x => `<div class="act"><div><div>${esc(x.client || 'Client')} · ${money(x.amount)}</div><div class="w">${fdate(x.svcDate || x.date)} · ${esc(x.service)} · ${B.daysBetween(x.svcDate || x.date, today())} days ago</div></div><div class="ops"><button class="rb" data-a="markPaid" data-id="${esc(x.id)}">Mark paid</button> <button class="rb" data-edit="income" data-id="${esc(x.id)}">Edit</button></div></div>`).join('')}</section>` : ''}
+  ${search('Search clients, services, notes', '<button class="btn" data-new="income">+ Record a session</button>')}
   ${l.length ? `<div class="scroll"><table class="stack"><thead><tr><th>Date</th><th>Client</th><th>Service</th><th>Paid by</th><th class="num">Amount</th><th class="num">Tip</th><th></th></tr></thead><tbody>
-  ${l.map(x => `<tr><td>${fdate(x.date)}</td><td>${esc(x.client)}</td><td>${esc(x.service)}${x.note ? `<div class="hint">${esc(x.note)}</div>` : ''}</td><td>${esc(x.method)}</td><td class="num">${money(x.amount)}</td><td class="num">${x.tip ? money(x.tip) : ''}</td>${ops('income', x.id)}</tr>`).join('')}
-  </tbody><tfoot><tr><td colspan="4">${plural(l.length, 'payment')} · total ${money(tot)}</td><td></td><td class="num">${money(tips)}</td><td></td></tr></tfoot></table></div>` : `<p class="empty">${ui.q ? 'No matches.' : 'No sessions recorded for this year yet.'}</p>`}`;
+  ${l.map(x => `<tr><td>${fdate(x.date)}</td><td>${x.client ? `<a class="cl" href="#client:${esc(B.clientKey(x.client))}">${esc(x.client)}</a>` : ''}</td><td>${esc(x.service)}${x.note ? `<div class="hint">${esc(x.note)}</div>` : ''}</td><td>${esc(x.method)}</td><td class="num">${money(x.amount)}</td><td class="num">${x.tip ? money(x.tip) : ''}</td>${ops('income', x.id)}</tr>`).join('')}
+  </tbody><tfoot><tr><td colspan="4">${plural(l.length, 'payment')} · total ${money(tot)}</td><td></td><td class="num">${money(tips)}</td><td></td></tr></tfoot></table></div>` : `<p class="empty">${ui.q ? 'No matches.' : 'No paid sessions recorded for this year yet.'}</p>`}`;
+}
+function clientV() {
+  const key = ui.arg, c = B.clients(D).find(x => x.key === key), info = D.clients.find(x => x.id === key) || {};
+  if (!c) return `<p><a href="#income" data-a="toClients">‹ All clients</a></p><p class="empty">That client wasn't found.</p>`;
+  const visits = D.income.filter(x => B.clientKey(x.client) === key).sort(B.byDate).reverse();
+  const paidN = visits.filter(B.isPaid).length;
+  const tel = String(info.phone || '').replace(/[^\d+]/g, '');
+  return `<p><a href="#income" data-a="toClients">‹ All clients</a></p>
+  <div class="chead"><div><h2>${esc(c.name)}</h2><p class="lead">${c.first ? `Client since ${fdateY(c.first)}` : 'No sessions yet'}</p></div><div class="tools"><button class="btn" data-a="bookAgain" data-c="${esc(c.name)}">+ Record a session</button><button class="btn ghost" data-a="editClient" data-k="${esc(key)}">Edit details</button></div></div>
+  <div class="stats"><div><span>Visits</span><b>${c.visits}</b></div><div><span>Total paid</span><b>${money(c.total)}</b></div><div><span>Average</span><b>${paidN ? money(c.total / paidN) : '—'}</b></div><div><span>Last visit</span><b>${c.last ? fdate(c.last) : '—'}</b></div>${c.owed ? `<div class="warn"><span>Owes you</span><b>${money(c.owed)}</b></div>` : ''}</div>
+  <div class="grid2" style="margin-top:20px"><section><h3>Visits</h3>${visits.length ? `<div class="card">${visits.map(x => `<div class="act"><div><div>${esc(x.service || 'Session')}${B.isPaid(x) ? '' : ' ' + pill('Not paid', 'warn')}</div><div class="w">${fdateY(x.svcDate || x.date)}${x.method ? ' · ' + esc(x.method) : ''}${x.note ? ' · ' + esc(x.note) : ''}</div></div><div class="a">${money(B.incAmt(x))}</div></div>`).join('')}</div>` : '<p class="empty">No sessions yet.</p>'}</section>
+  <section><h3>Contact &amp; notes</h3><div class="card">
+    <div class="act"><span>Phone</span><span>${tel ? `<a href="tel:${esc(tel)}">${esc(info.phone)}</a>` : '<span class="hint">Not added</span>'}</span></div>
+    <div class="act"><span>Email</span><span>${info.email ? `<a href="mailto:${esc(info.email)}">${esc(info.email)}</a>` : '<span class="hint">Not added</span>'}</span></div>
+    <div class="act"><span>Birthday</span><span>${info.birthday ? esc(info.birthday) : '<span class="hint">Not added</span>'}</span></div>
+    <p style="white-space:pre-wrap;margin:10px 0 0">${info.notes ? esc(info.notes) : '<span class="hint">No notes yet. Add pressure preferences, areas to avoid, or anything to remember.</span>'}</p></div></section></div>`;
 }
 
+// ----- Expenses & monthly bills -----
 function expenseV() {
+  const sg = seg('expMode', ui.expMode, [['list', 'Expenses'], ['bills', 'Monthly bills']]);
+  if (ui.expMode === 'bills') {
+    const bl = [...D.bills].sort((a, b) => (b.active ? 1 : 0) - (a.active ? 1 : 0) || String(a.vendor).localeCompare(b.vendor));
+    const monthly = bl.filter(b => b.active).reduce((s, b) => s + (+b.amount || 0), 0);
+    return `<h2>Monthly bills</h2><p class="lead">Bills that are the same every month, like rent or insurance. Each one adds itself to your expenses on its day, so you don't have to.</p>${sg}
+    <div class="tools"><button class="btn" data-a="newBill">+ Add a monthly bill</button>${bl.length ? `<span class="hint">${money(monthly)} a month in total</span>` : ''}</div>
+    ${bl.length ? `<div class="scroll"><table class="stack"><thead><tr><th>Bill</th><th>Category</th><th>Day</th><th>Next</th><th class="num">Amount</th><th></th></tr></thead><tbody>
+    ${bl.map(b => { const nx = nextBillDate(b); return `<tr><td>${esc(b.vendor)} ${b.active ? '' : pill('Paused')}</td><td>${esc(B.catShort(b.cat))}</td><td>${b.day}${['st', 'nd', 'rd'][((+b.day + 90) % 100 - 10) % 10 - 1] || 'th'} of the month</td><td>${b.active && nx ? fdate(nx) : '—'}</td><td class="num">${money(b.amount)}</td><td class="ops"><button class="rb" data-a="editBill" data-id="${esc(b.id)}">Edit</button> <button class="rb del" data-del="bills" data-id="${esc(b.id)}">Delete</button></td></tr>` }).join('')}</tbody></table></div>`
+      : '<p class="empty">No monthly bills yet. Add your studio rent, insurance or booking app here.</p>'}`;
+  }
   const l = B.inYear(D.expense, ui.year).filter(x => match(x, ['vendor', 'note', 'method']) && (!ui.cat || x.cat === ui.cat) && (ui.flt !== 'noreceipt' || !x.receipt)).sort(B.byDate).reverse();
-  const by = {}; for (const x of B.inYear(D.expense, ui.year)) by[x.cat] = (by[x.cat] || 0) + (+x.amount || 0);
+  const by = B.spendingByCat(D, `${ui.year}-01-01`, `${ui.year}-12-31`);
   const sel = `<select id="catF" aria-label="Category"><option value="">All categories</option>${B.CATS.map(c => `<option value="${c[0]}"${ui.cat === c[0] ? ' selected' : ''}>${esc(c[1])}</option>`).join('')}</select><label class="ck"><input type="checkbox" id="nrF"${ui.flt === 'noreceipt' ? ' checked' : ''}> Missing receipt only</label>`;
-  return `<h2>Expenses</h2><p class="lead">What you spent on the business in ${ui.year}, sorted into the categories your tax return uses.</p>
-  <div class="chips">${Object.entries(by).sort((a, b) => b[1] - a[1]).map(([k, a]) => `<span class="chip">${esc((B.CAT[k] || B.CAT.other)[1].replace(/ \(.*\)/, ''))}<b>${money(a)}</b></span>`).join('')}</div>
-  ${search('Search store, vendor, notes', sel)}
+  return `<h2>Expenses</h2><p class="lead">What you spent on the business in ${ui.year}, sorted into the categories your tax return uses.</p>${sg}
+  <div class="chips">${by.map(c => `<button class="chip" data-a="catChip" data-c="${c.cat}">${esc(B.catShort(c.cat))}<b>${money(c.amt)}</b></button>`).join('')}</div>
+  ${search('Search store, vendor, notes', sel + '<button class="btn" data-new="expense">+ Add an expense</button>')}
   ${l.length ? `<div class="scroll"><table class="stack"><thead><tr><th>Date</th><th>Paid to</th><th>Category</th><th>Receipt</th><th class="num">Amount</th><th></th></tr></thead><tbody>
-  ${l.map(x => `<tr><td>${fdate(x.date)}</td><td>${esc(x.vendor)}${x.note ? `<div class="hint">${esc(x.note)}</div>` : ''}</td><td>${esc((B.CAT[x.cat] || B.CAT.other)[1])}</td><td>${x.photo ? `<button class="rb" data-a="photo" data-id="${esc(x.id)}">See photo</button>` : x.receipt ? 'Kept' : '<span class="neg">Missing</span>'}</td><td class="num">${money(x.amount)}</td>${ops('expense', x.id)}</tr>`).join('')}
+  ${l.map(x => `<tr><td>${fdate(x.date)}</td><td>${esc(x.vendor)}${x.billId ? ' ' + pill('Monthly') : ''}${x.bankId ? ' ' + pill('Bank') : ''}${x.note && x.note !== 'Monthly bill' ? `<div class="hint">${esc(x.note)}</div>` : ''}</td><td>${esc(B.catName(x.cat))}</td><td>${x.photo ? `<button class="rb" data-a="photo" data-id="${esc(x.id)}">See photo</button>` : x.receipt ? 'Kept' : `<button class="rb warn" data-edit="expense" data-id="${esc(x.id)}">Add photo</button>`}</td><td class="num">${money(x.amount)}</td>${ops('expense', x.id)}</tr>`).join('')}
   </tbody><tfoot><tr><td colspan="4">${plural(l.length, 'expense')}</td><td class="num">${money(l.reduce((a, x) => a + (+x.amount || 0), 0))}</td><td></td></tr></tfoot></table></div>` : `<p class="empty">${ui.q || ui.cat || ui.flt ? 'No matches.' : 'No expenses recorded for this year yet.'}</p>`}`;
 }
+function nextBillDate(b) {
+  const t = today(); let y = B.yearOf(t), m = B.monthOf(t) + 1;
+  for (let i = 0; i < 3; i++) { const d = `${y}-${B.pad(m)}-${B.pad(Math.min(+b.day || 1, B.lastDayOf(y, m)))}`; if (d > t && d >= (b.start || '')) return d; if (++m > 12) { m = 1; y++ } }
+  return '';
+}
 
+// ----- Bank -----
+function bankV() {
+  const linked = bankPriv && bankPriv.access;
+  const counts = { review: 0, done: 0, personal: 0 };
+  for (const t of D.bank) counts[t.status === 'review' ? 'review' : ['personal', 'counted'].includes(t.status) ? 'personal' : 'done']++;
+  const intro = `<div class="grid2" style="margin-top:0"><section class="card"><h3>Connect your bank</h3>
+    <p class="hint" style="margin-top:0">Your bank's transactions come in by themselves every day. This uses <b>SimpleFIN Bridge</b>, a read-only service that costs about $1.50 a month. Nothing can move money.</p>
+    <ol class="steps"><li>Go to <a href="https://beta-bridge.simplefin.org" target="_blank" rel="noopener">beta-bridge.simplefin.org</a>, sign up, and connect your bank there.</li><li>Click <b>New connection</b> or <b>Create setup token</b>, then copy the long code it shows.</li><li>Paste the code below and press Connect.</li></ol>
+    <form class="set" id="bankF"><label>Setup token<input id="bTok" autocomplete="off" placeholder="Paste the code here"></label><label>Bring in transactions from<input id="bSince" type="date" value="${B.addDays(today(), -60)}"></label><div><button class="btn" type="submit">Connect</button></div></form></section>
+    <section class="card"><h3>Or upload a statement</h3><p class="hint" style="margin-top:0">On your bank's website, download your transactions as a <b>CSV</b> file, then choose it here. You can do this any time instead of connecting.</p>
+    <label class="btn ghost" style="display:inline-grid;place-items:center">Choose a statement file<input type="file" id="csvIn" accept=".csv,text/csv" hidden></label></section></div>`;
+  let head = '';
+  if (linked) {
+    const accts = bankPriv.accounts || [];
+    head = `<section class="card"><div class="chead"><h3>Linked accounts</h3><div class="tools" style="margin:0"><button class="btn" data-a="syncBank"${syncing ? ' disabled' : ''}>${syncing ? 'Checking…' : 'Check for new transactions'}</button></div></div>
+      ${accts.map(a => `<div class="act"><label class="ck"><input type="checkbox" data-a="acctUse" data-k="${esc(a.key)}"${a.use !== false ? ' checked' : ''}> <span><b>${esc(a.name)}</b> <span class="hint">${esc(a.org)}</span></span></label><span class="num">${money(a.balance)}</span></div>`).join('') || '<p class="hint">No accounts yet.</p>'}
+      <p class="hint">Only checked accounts are brought in. Last checked ${bankPriv.lastSync ? new Date(bankPriv.lastSync).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : 'never'}. <button class="linkb" data-a="unlinkBank">Disconnect</button> · <label class="linkb">Upload a statement instead<input type="file" id="csvIn" accept=".csv,text/csv" hidden></label></p></section>`;
+  }
+  const list = D.bank.filter(t => ui.bankTab === 'review' ? t.status === 'review' : ui.bankTab === 'personal' ? ['personal', 'counted'].includes(t.status) : !['review', 'personal', 'counted'].includes(t.status)).sort((a, b) => b.date.localeCompare(a.date));
+  const sugg = ui.bankTab === 'review' ? list.map(t => [t, K.suggest(t, D)]) : [];
+  const easy = sugg.filter(([, s]) => s.action === 'match' || s.why || (s.action === 'expense' && s.cat));
+  const tabs = seg('bankTab', ui.bankTab, [['review', `To review (${counts.review})`], ['done', `Added (${counts.done})`], ['personal', `Not business (${counts.personal})`]]);
+  const body = !list.length ? `<p class="empty">${ui.bankTab === 'review' ? (D.bank.length ? 'All caught up. Nothing to review.' : 'No bank transactions yet.') : 'Nothing here yet.'}</p>`
+    : ui.bankTab === 'review' ? `${easy.length > 1 ? `<div class="tools"><button class="btn" data-a="acceptAll">Accept all ${easy.length} suggestions</button><span class="hint">Or go through them one at a time below.</span></div>` : ''}${sugg.map(([t, s]) => bankCard(t, s)).join('')}`
+      : `<div class="card">${list.map(t => `<div class="act"><div><div>${esc(K.niceName(t.desc))} · <b class="${t.amount < 0 ? 'neg' : 'pos'}">${t.amount < 0 ? '−' : '+'}${money(Math.abs(t.amount))}</b></div><div class="w">${fdate(t.date)} · ${esc(doneLabel(t))}</div></div><button class="rb" data-a="bankUndo" data-id="${esc(t.id)}">Undo</button></div>`).join('')}</div>`;
+  return `<h2>Bank</h2><p class="lead">Bank transactions waiting for you to say what they were. Business expenses go into your books; personal ones are set aside.</p>
+  ${linked ? head : (D.bank.length ? '' : intro)}${!linked && D.bank.length ? `<details class="card" style="margin-bottom:16px"><summary><b>Connect your bank or upload another statement</b></summary>${intro}</details>` : ''}
+  ${D.bank.length ? tabs + body : ''}`;
+}
+function doneLabel(t) {
+  const x = t.status === 'expense' ? D.expense.find(e => e.id === t.link) : null;
+  return { expense: `Added as ${x ? B.catShort(x.cat) : 'an expense'}`, match: 'Matched to an expense you entered', income: 'Added as income', personal: 'Not business', counted: 'Already in your sessions' }[t.status] || t.status;
+}
+function bankCard(t, s) {
+  const out = t.amount < 0, amt = `<b class="${out ? 'neg' : 'pos'}">${out ? '−' : '+'}${money(Math.abs(t.amount))}</b>`;
+  let actions = '';
+  if (s.action === 'match') actions = `<p class="sug">Looks like <b>${esc(s.match.vendor)}</b> ${money(s.match.amount)} on ${fdate(s.match.date)}, which you already entered.</p><div class="bact"><button class="btn" data-a="bank" data-do="match" data-id="${esc(t.id)}">Yes, same one</button><button class="btn ghost" data-a="bankNoMatch" data-id="${esc(t.id)}">No, it's different</button></div>`;
+  else if (out) actions = `${s.why ? `<p class="sug">${esc(s.why)}</p>` : ''}<div class="bact"><select data-cat="${esc(t.id)}" aria-label="Category"><option value="">Choose a category…</option>${B.CATS.map(c => `<option value="${c[0]}"${s.cat === c[0] ? ' selected' : ''}>${esc(c[1])}</option>`).join('')}</select><button class="btn" data-a="bank" data-do="expense" data-id="${esc(t.id)}">Business expense</button><button class="btn ghost${s.action === 'personal' ? ' sel' : ''}" data-a="bank" data-do="personal" data-id="${esc(t.id)}">Personal</button></div>`;
+  else actions = `${s.why ? `<p class="sug">${esc(s.why)}</p>` : ''}<div class="bact"><button class="btn${s.action === 'counted' ? '' : ' ghost'}" data-a="bank" data-do="counted" data-id="${esc(t.id)}">Already in my sessions</button><button class="btn${s.action === 'income' ? '' : ' ghost'}" data-a="bank" data-do="income" data-id="${esc(t.id)}">Add as income</button><button class="btn ghost${s.action === 'personal' ? ' sel' : ''}" data-a="bank" data-do="personal" data-id="${esc(t.id)}">Not business</button></div>`;
+  return `<article class="card bcard"><div class="bhead"><div><b>${esc(K.niceName(t.desc))}</b><div class="hint">${fdateL(t.date)} · ${esc(t.acctName || '')}</div><div class="raw">${esc(t.desc)}</div></div><div class="bamt">${amt}</div></div>${actions}</article>`;
+}
+
+// ----- Mileage -----
 function tripV() {
   const r = B.rate(D.settings, ui.year), l = B.inYear(D.trip, ui.year).filter(x => match(x, ['purpose', 'note'])).sort(B.byDate).reverse(), mi = l.reduce((a, x) => a + (+x.miles || 0), 0);
+  const fav = B.frequentTrips(D);
   return `<h2>Mileage</h2><p class="lead">Business driving in ${ui.year}: trips to clients' homes, events, supply runs and classes. Deducted at ${(r * 100).toFixed(1)}¢ a mile, the IRS standard rate (you can change it in Settings).</p>
-  <div class="tools"><button class="btn" data-new="trip">+ Log a business trip</button></div>
-  ${search('Search trips')}
+  ${fav.length ? `<h3>Log a usual trip for today</h3><div class="chips">${fav.map((f, i) => `<button class="chip big" data-a="quickTrip" data-i="${i}">${esc(f.purpose)}<b>${f.miles} mi</b></button>`).join('')}</div>` : ''}
+  ${search('Search trips', '<button class="btn" data-new="trip">+ Log a business trip</button>')}
   ${l.length ? `<div class="scroll"><table class="stack"><thead><tr><th>Date</th><th>Where and why</th><th class="num">Miles</th><th class="num">Deduction</th><th></th></tr></thead><tbody>
   ${l.map(x => `<tr><td>${fdate(x.date)}</td><td>${esc(x.purpose)}${x.note ? `<div class="hint">${esc(x.note)}</div>` : ''}</td><td class="num">${(+x.miles || 0).toLocaleString()}</td><td class="num">${money((+x.miles || 0) * r)}</td>${ops('trip', x.id)}</tr>`).join('')}
   </tbody><tfoot><tr><td colspan="2">${plural(l.length, 'trip')}</td><td class="num">${B.r2(mi).toLocaleString()}</td><td class="num">${money(mi * r)}</td><td></td></tr></tfoot></table></div>` : `<p class="empty">${ui.q ? 'No matches.' : 'No trips logged yet. Driving from home to a client counts; a regular commute to the same studio usually does not.'}</p>`}
-  <div class="note">The IRS expects a record made at the time: date, where you went, why, and the miles. Logging each trip here is that record.</div>`;
+  <div class="note">The IRS expects a record made at the time: date, where you went, why, and the miles. Logging each trip here is that record. Gas and car repairs are already covered by this deduction, so don't add them as expenses.</div>`;
 }
 
+// ----- Taxes -----
 function taxV() {
-  const y = ui.year, s = B.schedule(D, y), q = B.quarters(D, y), pct = +D.settings.setAside || 0;
-  return `<h2>Tax summary for ${y}</h2><p class="lead">Your numbers arranged like Schedule C (Profit or Loss From Business), ready for your accountant or tax software.</p>
+  const y = ui.year, s = B.schedule(D, y), qs = B.taxQuarters(D, y, today()), pct = +D.settings.setAside || 0;
+  const pays = (D.taxpay || []).filter(x => +x.year === y).sort(B.byDate);
+  const st = q => ({ paid: ['Paid', 'ok'], late: ['Past due', 'bad'], open: [q.daysLeft >= 0 ? `Due in ${plural(q.daysLeft, 'day')}` : 'Due', 'warn'], future: ['Not started', ''], none: ['Nothing owed', ''] }[q.status]);
+  return `<h2>Taxes for ${y}</h2><p class="lead">Self-employed people pay income tax four times a year as they go, called estimated taxes. Here's what to set aside for each payment, and what you've paid.</p>
+  <div class="qgrid">${qs.map(q => { const [t, c] = st(q); return `<article class="card q ${c}"><div class="qh"><b>Payment ${q.q}</b>${pill(t, c)}</div><div class="hint">Covers ${q.label} · due ${fdateY(q.due)}</div>
+    <div class="act"><span>Profit in that time</span><b class="num">${money(q.profit)}</b></div><div class="act"><span>Suggested payment (${pct}%)</span><b class="num">${money(q.suggested)}</b></div><div class="act"><span>You've paid</span><b class="num">${money(q.paid)}</b></div>
+    <button class="btn ${q.left > 0 ? '' : 'ghost'}" data-a="taxPay" data-q="${q.q}" data-amt="${q.left}">Record a payment</button></article>` }).join('')}</div>
+  <p class="hint">The suggested amount is ${pct}% of profit, the set-aside rate from Settings. The real amount depends on your whole tax return, so check it with your accountant. Pay at <a href="https://www.irs.gov/payments/direct-pay" target="_blank" rel="noopener">irs.gov/payments</a>; your state may also want payments.</p>
+  ${pays.length ? `<h3>Payments recorded</h3><div class="card">${pays.map(p => `<div class="act"><div><div>${money(p.amount)} for payment ${p.q}</div><div class="w">${fdateY(p.date)}${p.note ? ' · ' + esc(p.note) : ''}</div></div><button class="rb del" data-del="taxpay" data-id="${esc(p.id)}">Delete</button></div>`).join('')}</div>` : ''}
+  <h2 style="margin-top:32px">Year summary for your tax return</h2><p class="lead">Your numbers arranged like Schedule C (Profit or Loss From Business), ready for your accountant or tax software.</p>
   <div class="grid2" style="margin-top:0"><div class="scroll"><table class="sch"><thead><tr><th>Line</th><th>Item</th><th class="num">Amount</th></tr></thead><tbody>
   <tr><td>1</td><td>Gross receipts (sessions and tips)</td><td class="num">${money(s.t.inc)}</td></tr>
   ${s.lines.filter(l => l.amt).map(l => `<tr><td>${l.line}</td><td>${esc(l.name)}${l.line === '9' ? `<div class="hint">${s.t.miles.toLocaleString()} miles × ${(B.rate(D.settings, y) * 100).toFixed(1)}¢</div>` : ''}${l.line === '24b' ? `<div class="hint">50% of ${money(s.mealsFull)} spent</div>` : ''}${l.line === '13' ? '<div class="hint">Ask your accountant whether to deduct equipment all at once or over several years</div>' : ''}</td><td class="num">${money(l.amt)}</td></tr>${l.line === '27a' ? Object.entries(s.other).map(([k, a]) => `<tr class="sub"><td></td><td>${esc(k)}</td><td class="num">${money(a)}</td></tr>`).join('') : ''}`).join('')}
   <tr class="sum"><td>28</td><td>Total expenses</td><td class="num">${money(s.total)}</td></tr>
   <tr class="sum"><td>31</td><td>Net profit</td><td class="num">${money(s.net)}</td></tr>
   </tbody></table></div>
-  <div><div class="card"><h3 style="font-size:19px;margin-bottom:8px">Planning for the tax bill</h3>
-    <div class="act"><span>Estimated self-employment tax</span><b class="num">${money(s.se)}</b></div>
-    <div class="act"><span>Your set-aside goal (${pct}% of profit)</span><b class="num">${money(Math.max(0, s.net) * pct / 100)}</b></div>
-    <p class="hint">Self-employment tax is about 15.3% of 92.35% of profit. Income tax comes on top and depends on your whole return. Estimated payments are usually due in mid-April, June, September and January.</p>
-    <h3 style="font-size:17px;margin:14px 0 4px">Profit by quarter</h3>${q.map((v, i) => `<div class="act"><span>Q${i + 1} (${B.MONTHS[i * 3]}–${B.MONTHS[i * 3 + 2]})</span><b class="num">${money(v)}</b></div>`).join('')}</div>
+  <div><div class="card"><div class="act"><span>Estimated self-employment tax</span><b class="num">${money(s.se)}</b></div><div class="act"><span>Estimated payments recorded</span><b class="num">${money(pays.reduce((a, p) => a + (+p.amount || 0), 0))}</b></div>
+    <p class="hint">Self-employment tax is about 15.3% of 92.35% of profit. Income tax comes on top and depends on your whole return.</p></div>
     <div class="tools" style="margin-top:16px"><button class="btn" data-a="dlEntries">Export all ${y} entries</button><button class="btn ghost" data-a="dlSummary">Export this summary</button></div>
-    <p class="hint">Exports are spreadsheet (CSV) files that open in Excel, Numbers or Google Sheets. This is an organizer, not tax advice; have a tax professional review the return, especially equipment, a home treatment room and health insurance.</p></div></div>`;
+    <p class="hint">Exports are spreadsheet (CSV) files that open in Excel, Numbers or Google Sheets. This is an organizer, not tax advice; have a tax professional review the return.</p></div></div>`;
 }
 
+// ----- Reports -----
+function periodRange() {
+  const t = today(), y = B.yearOf(t), m = B.monthOf(t) + 1, q = Math.floor((m - 1) / 3);
+  const P = {
+    month: [`${y}-${B.pad(m)}-01`, `${y}-${B.pad(m)}-${B.lastDayOf(y, m)}`, 'This month'],
+    lastmonth: (() => { const yy = m === 1 ? y - 1 : y, mm = m === 1 ? 12 : m - 1; return [`${yy}-${B.pad(mm)}-01`, `${yy}-${B.pad(mm)}-${B.lastDayOf(yy, mm)}`, 'Last month'] })(),
+    quarter: [`${y}-${B.pad(q * 3 + 1)}-01`, `${y}-${B.pad(q * 3 + 3)}-${B.lastDayOf(y, q * 3 + 3)}`, 'This quarter'],
+    year: [`${ui.year}-01-01`, `${ui.year}-12-31`, String(ui.year)],
+    lastyear: [`${ui.year - 1}-01-01`, `${ui.year - 1}-12-31`, String(ui.year - 1)],
+    custom: [ui.from || `${y}-01-01`, ui.to || t, 'Custom dates'],
+  };
+  return P[ui.period] || P.year;
+}
+function reportData() {
+  const [a, b, label] = periodRange(), title = `${label} (${fdateY(a)} – ${fdateY(b)})`;
+  if (ui.rep === 'pl') {
+    const t = B.totalsBetween(D, a, b), cats = B.spendingByCat(D, a, b), meals = cats.find(c => c.cat === 'meals');
+    const rows = [['Income', '', ''], ['', 'Sessions and sales', B.r2(t.inc - t.tips)], ['', 'Tips', t.tips], ['', 'Total income', t.inc], ['Expenses', '', '']];
+    for (const c of cats) rows.push(['', B.catName(c.cat), c.cat === 'meals' ? B.r2(c.amt / 2) : c.amt]);
+    if (t.miles) rows.push(['', 'Mileage deduction (' + t.miles + ' miles)', t.mi]);
+    rows.push(['', 'Total expenses', B.r2(t.ded + t.mi)], ['Net profit', '', t.profit]);
+    return { title: 'Profit and loss', sub: title, head: ['', 'Item', 'Amount'], rows, money: [2], note: meals ? `Business meals show the 50% you can deduct (of ${money(meals.amt)} spent).` : '' };
+  }
+  if (ui.rep === 'month') {
+    const y = B.yearOf(a), M = B.months(D, y), rows = B.MONTHS.map((m, i) => [m, M.inc[i], M.out[i], M.mi[i], M.profit[i]]);
+    rows.push(['Total', ...[0, 1, 2, 3].map(k => B.r2(rows.reduce((s, r) => s + r[k + 1], 0)))]);
+    return { title: 'Month by month', sub: String(y), head: ['Month', 'Money in', 'Expenses', 'Mileage', 'Profit'], rows, money: [1, 2, 3, 4] };
+  }
+  if (ui.rep === 'clients') { const l = B.incomeByClient(D, a, b); return { title: 'Income by client', sub: title, head: ['Client', 'Sessions', 'Total paid'], rows: l.map(c => [c.name, c.count, c.amt]), money: [2] } }
+  if (ui.rep === 'stores') { const l = B.spendingByVendor(D, a, b); return { title: 'Spending by store', sub: title, head: ['Paid to', 'Times', 'Total'], rows: l.map(c => [c.name, c.count, c.amt]), money: [2] } }
+  if (ui.rep === 'miles') { const l = B.inRange(D.trip, a, b).sort(B.byDate); return { title: 'Mileage log', sub: title, head: ['Date', 'Where and why', 'Miles', 'Deduction'], rows: [...l.map(x => [x.date, x.purpose, +x.miles, B.r2(x.miles * B.rate(D.settings, B.yearOf(x.date)))]), ['Total', '', B.r2(l.reduce((s, x) => s + (+x.miles || 0), 0)), B.r2(l.reduce((s, x) => s + x.miles * B.rate(D.settings, B.yearOf(x.date)), 0))]], money: [3] } }
+  const g = D.gifts.slice().sort(B.byDate);
+  return { title: 'Gift certificates and packages', sub: 'All time', head: ['Sold', 'Number', 'For', 'Bought by', 'Paid', 'Left'], rows: g.map(x => [x.date, x.code, x.recipient, x.buyer, +x.price || 0, x.kind === 'package' ? `${B.giftLeft(x)} sessions` : money(B.giftLeft(x))]), money: [4] };
+}
+function reportsV() {
+  const r = reportData();
+  const periods = [['month', 'This month'], ['lastmonth', 'Last month'], ['quarter', 'This quarter'], ['year', String(ui.year)], ['lastyear', String(ui.year - 1)], ['custom', 'Custom dates']];
+  const cell = (v, i) => r.money.includes(i) && typeof v === 'number' ? `<td class="num">${money(v)}</td>` : `<td${typeof v === 'number' ? ' class="num"' : ''}>${esc(/^\d{4}-\d{2}-\d{2}$/.test(v) ? fdateY(v) : v)}</td>`;
+  return `<h2>Reports</h2><p class="lead">Ready-made reports, like the ones QuickBooks gives your accountant. Pick one, pick the dates, then print or export it.</p>
+  <div class="noprint">${seg('rep', ui.rep, [['pl', 'Profit &amp; loss'], ['month', 'By month'], ['clients', 'By client'], ['stores', 'By store'], ['miles', 'Mileage log'], ['gifts', 'Gift certificates']])}
+  ${['month', 'gifts'].includes(ui.rep) ? '' : `<div class="tools"><select id="perSel" aria-label="Dates">${periods.map(([v, l]) => `<option value="${v}"${ui.period === v ? ' selected' : ''}>${l}</option>`).join('')}</select>${ui.period === 'custom' ? `<input type="date" id="pFrom" value="${esc(periodRange()[0])}" aria-label="From"><input type="date" id="pTo" value="${esc(periodRange()[1])}" aria-label="To">` : ''}</div>`}
+  <div class="tools"><button class="btn" data-a="printRep">Print or save as PDF</button><button class="btn ghost" data-a="csvRep">Export to spreadsheet</button></div></div>
+  <section class="report"><h3>${esc(D.settings.biz || "Yolanda's Workbook")} · ${esc(r.title)}</h3><p class="hint">${esc(r.sub)}</p>
+  ${r.rows.length ? `<div class="scroll"><table class="rep"><thead><tr>${r.head.map((h, i) => `<th${i && (r.money.includes(i) || typeof r.rows[0][i] === 'number') ? ' class="num"' : ''}>${esc(h)}</th>`).join('')}</tr></thead><tbody>${r.rows.map(row => `<tr class="${row[0] && ui.rep === 'pl' ? 'grp' : ''}${row[0] === 'Total' || row[0] === 'Net profit' || /^Total /.test(row[1]) ? ' sum' : ''}">${row.map(cell).join('')}</tr>`).join('')}</tbody></table></div>` : '<p class="empty">Nothing in this report for these dates.</p>'}
+  ${r.note ? `<p class="hint">${esc(r.note)}</p>` : ''}</section>`;
+}
+
+// ----- Gift certificates & packages -----
+function giftsV() {
+  const s = B.giftSummary(D), open = s.open.sort(B.byDate).reverse(), done = D.gifts.filter(g => !s.open.includes(g)).sort(B.byDate).reverse();
+  const card = g => { const left = B.giftLeft(g), used = g.used || []; return `<article class="card gcard"><div class="qh"><b>${esc(g.code)} · ${g.kind === 'package' ? `${g.sessions}-session package` : `${money(g.value)} gift certificate`}</b>${pill(g.kind === 'package' ? `${plural(left, 'session')} left` : `${money(left)} left`, left ? 'ok' : '')}</div>
+    <div class="hint">${g.recipient ? `For ${esc(g.recipient)} · ` : ''}${g.buyer ? `bought by ${esc(g.buyer)} · ` : ''}sold ${fdateY(g.date)} for ${money(g.price)}${g.expires ? ` · good until ${fdateY(g.expires)}` : ''}</div>
+    ${used.length ? `<div class="hint">Used: ${used.map(u => `${fdate(u.date)}${g.kind === 'package' ? '' : ' ' + money(u.amount)}`).join(', ')}</div>` : ''}
+    <div class="bact">${left ? `<button class="btn" data-a="useGift" data-id="${esc(g.id)}">Use it for a session</button>` : ''}<button class="rb" data-a="editGift" data-id="${esc(g.id)}">Edit</button><button class="rb del" data-del="gifts" data-id="${esc(g.id)}">Delete</button></div></article>` };
+  return `<h2>Gift certificates &amp; packages</h2><p class="lead">Sell a gift certificate (a dollar amount) or a package (a set number of sessions), then use it up session by session. The sale counts as income the day it's paid for; using it later adds a $0 session so your client history stays complete.</p>
+  <div class="tools"><button class="btn" data-a="sellGift">+ Sell a gift certificate or package</button></div>
+  ${D.gifts.length ? `<div class="stats"><div><span>Gift certificate money still owed</span><b>${money(s.owedGift)}</b></div><div><span>Package sessions still owed</span><b>${s.owedSessions}</b></div><div><span>Active</span><b>${open.length}</b></div></div>` : ''}
+  ${open.length ? `<h3>Active</h3><div class="qgrid">${open.map(card).join('')}</div>` : `<p class="empty">${D.gifts.length ? 'No active gift certificates or packages.' : 'None sold yet.'}</p>`}
+  ${done.length ? `<details style="margin-top:16px"><summary><b>Used up (${done.length})</b></summary><div class="qgrid">${done.map(card).join('')}</div></details>` : ''}
+  <div class="note">Some states have rules about gift certificate money, such as keeping it set aside or how long certificates must stay valid. Check your state's rules.</div>`;
+}
+
+// ----- Settings -----
 function settingsV() {
-  const y = ui.year;
-  return `<h2>Settings</h2><p class="lead">Set these once. Everything else happens on the other screens.</p><div class="grid2" style="margin-top:0"><form class="set" id="setF">
+  const y = ui.year, sv = D.settings.services || [];
+  return `<h2>Settings</h2><p class="lead">Set these once. Everything else happens on the other screens.</p><div class="grid2" style="margin-top:0"><div>
+  <form class="set" id="setF">
   <label>Business name<input id="sBiz" value="${esc(D.settings.biz)}" placeholder="e.g. Healing Hands Massage" maxlength="60"></label>
   <label>Set aside for taxes (% of profit)<input id="sPct" type="number" inputmode="numeric" min="0" max="60" step="1" value="${esc(D.settings.setAside)}"><span class="hint">25–30% is a common rule of thumb for a sole proprietor; your accountant can suggest a better number.</span></label>
   <label>Mileage rate for ${y} (dollars per mile)<input id="sRate" type="number" inputmode="decimal" min="0" max="5" step="0.005" value="${B.rate(D.settings, y)}"><span class="hint">The IRS rate is 72.5¢ for 2026 and 70¢ for 2025. It is announced each December for the coming year.</span></label>
   <div><button class="btn" type="submit">Save settings</button></div></form>
-  <div><div class="card"><h3 style="font-size:19px;margin-bottom:6px">Backup</h3>
-    <p class="hint" style="margin-top:0">Your books are saved online and sync between your phone and computer. A backup file is an extra copy to keep somewhere safe (receipt photos aren't included).</p>
+  <section class="card" style="margin-top:24px"><h3>Price list</h3><p class="hint" style="margin-top:0">Your services and prices. When you record a session, tap one and the price fills itself in.</p>
+  <form id="svcF"><div id="svcRows">${(sv.length ? sv : [{ name: '60-minute massage', price: '' }, { name: '90-minute massage', price: '' }]).map(svcRow).join('')}</div>
+  <div class="tools" style="margin-top:10px"><button type="button" class="btn ghost" data-a="addSvc">+ Add a service</button><button class="btn" type="submit">Save price list</button></div></form></section></div>
+  <div><div class="card"><h3>Backup</h3>
+    <p class="hint" style="margin-top:0">Your books are saved online and sync between your phone and computer. A backup file is an extra copy to keep somewhere safe (receipt photos and bank details aren't included).</p>
     <div class="tools"><button class="btn" data-a="backup">Download a backup</button><label class="btn ghost" style="display:inline-grid;place-items:center">Restore a backup<input type="file" id="restore" accept=".json,application/json" hidden></label></div>
     <p class="hint">Restoring adds the entries in the file and updates matching ones; it never deletes anything.</p></div>
-  <div class="card" style="margin-top:16px"><h3 style="font-size:19px;margin-bottom:6px">Account</h3><p class="hint" style="margin-top:0">Signed in as ${esc(ui.user && ui.user.email)}</p><button class="btn ghost" data-a="signout">Sign out</button></div>
-  <div class="card" style="margin-top:16px"><h3 style="font-size:19px;margin-bottom:6px">Put it on your home screen</h3><p class="hint" style="margin-top:0"><b>iPhone:</b> open this page in Safari, tap the Share button, then <b>Add to Home Screen</b>.<br><b>Computer:</b> in Chrome or Edge, click the install icon at the right end of the address bar.</p></div></div></div>`;
+  <div class="card" style="margin-top:16px"><h3>Bank</h3><p class="hint" style="margin-top:0">${bankPriv && bankPriv.access ? `Linked: ${esc((bankPriv.accounts || []).map(a => a.name).join(', ') || 'checking…')}` : 'Not linked yet.'}</p><a class="btn ghost" href="#bank" style="display:inline-grid;place-items:center;text-decoration:none">Go to Bank</a></div>
+  <div class="card" style="margin-top:16px"><h3>Account</h3><p class="hint" style="margin-top:0">Signed in as ${esc(ui.user && ui.user.email)}</p><button class="btn ghost" data-a="signout">Sign out</button></div>
+  <div class="card" style="margin-top:16px"><h3>Put it on your home screen</h3><p class="hint" style="margin-top:0"><b>iPhone:</b> open this page in Safari, tap the Share button, then <b>Add to Home Screen</b>.<br><b>Computer:</b> in Chrome or Edge, click the install icon at the right end of the address bar.</p></div></div></div>`;
 }
+const svcRow = s => `<div class="svc"><input class="sN" value="${esc(s.name)}" placeholder="Service" aria-label="Service"><input class="sP" type="number" inputmode="decimal" min="0" step="0.01" value="${s.price ?? ''}" placeholder="Price" aria-label="Price"><button type="button" class="rb del" data-a="rmSvc" aria-label="Remove">✕</button></div>`;
 
 function moreV() {
-  return `<h2>More</h2><p class="lead">Mileage, your tax summary, and settings.</p><div class="more">
+  const rc = reviewCount(), s = B.giftSummary(D);
+  return `<h2>More</h2><p class="lead">Everything else in your books.</p><div class="more">
+  <a href="#bank">Bank<span>${rc ? `${plural(rc, 'transaction')} to review` : bankPriv && bankPriv.access ? 'Linked' : 'Link your bank'}</span></a>
   <a href="#trip">Mileage<span>${money(T().mi)} deduction</span></a>
-  <a href="#tax">Taxes<span>Schedule C summary &amp; export</span></a>
-  <a href="#settings">Settings &amp; backup<span>Name, rates, backup</span></a></div>`;
+  <a href="#tax">Taxes<span>Quarterly payments &amp; year summary</span></a>
+  <a href="#reports">Reports<span>Profit &amp; loss, by client, by store</span></a>
+  <a href="#gifts">Gift certificates &amp; packages<span>${s.open.length ? `${s.open.length} active` : 'Sell and track'}</span></a>
+  <a href="#settings">Settings &amp; backup<span>Name, prices, backup</span></a></div>`;
 }
-const VIEWS = { home, income: incomeV, expense: expenseV, trip: tripV, tax: taxV, settings: settingsV, more: moreV };
+const VIEWS = { home, income: incomeV, client: clientV, expense: expenseV, bank: bankV, trip: tripV, tax: taxV, reports: reportsV, gifts: giftsV, settings: settingsV, more: moreV };
 
 // ---------- forms ----------
 const uniq = a => [...new Set(a.filter(Boolean))];
 const opt = (list, v) => list.map(o => `<option${o === v ? ' selected' : ''}>${esc(o)}</option>`).join('');
 const field = (id, label, input) => `<div class="fr"><label for="${id}">${label}</label>${input}</div>`;
-function openSheet(html) { const f = $('#form'); f.innerHTML = html; f.onsubmit = e => e.preventDefault(); $('#modal').hidden = false }
+function openSheet(html, onSubmit) { const f = $('#form'); f.innerHTML = html; f.onsubmit = e => { e.preventDefault(); onSubmit && onSubmit() }; $('#modal').hidden = false; return f }
 function closeSheet() { $('#modal').hidden = true; pendingPhoto = null }
+const sheetBtns = (label = 'Save') => `<div class="err" id="fErr" role="alert"></div><div class="fbtn"><button type="button" class="btn ghost" data-a="close">Cancel</button><button class="btn" type="submit" id="fSave">${label}</button></div>`;
+const g = id => ($(id) ? $(id).value.trim() : ''), gn = id => parseFloat(g(id)), ferr = m => { $('#fErr').textContent = m };
+const validDate = d => /^\d{4}-\d{2}-\d{2}$/.test(d);
 let pendingPhoto = null;
+const focusFirst = sel => { if (!matchMedia('(pointer:coarse)').matches) setTimeout(() => { const el = $(sel); if (el) el.focus() }, 30) };
 
 function openForm(kind, item, preset = {}) {
   const x = item || preset, isNew = !item;
   let body = '';
   if (kind === 'income') {
-    body = field('fDate', 'Date', `<input id="fDate" type="date" value="${esc(x.date || B.todayStr())}" required>`) +
-      field('fClient', 'Client name', `<input id="fClient" list="lClient" value="${esc(x.client)}" autocomplete="off" placeholder="Start typing a name"><datalist id="lClient">${opt(uniq(D.income.map(i => i.client)).sort(), '')}</datalist>`) +
-      field('fService', 'Service', `<input id="fService" list="lServ" value="${esc(x.service)}" autocomplete="off" placeholder="e.g. 60-minute massage"><datalist id="lServ">${opt(uniq([...D.income.map(i => i.service), ...B.SERVICES]), '')}</datalist>`) +
-      `<div class="two">${field('fAmt', 'Amount paid ($)', `<input id="fAmt" type="number" inputmode="decimal" min="0" step="0.01" value="${x.amount ?? ''}">`)}${field('fTip', 'Tip ($)', `<input id="fTip" type="number" inputmode="decimal" min="0" step="0.01" value="${x.tip || ''}" placeholder="0">`)}</div>` +
-      field('fMethod', 'Paid by', `<select id="fMethod">${opt(B.PAY_IN, x.method || 'Card')}</select>`) +
+    const sv = (D.settings.services || []).filter(s => s.name);
+    const unpaid = x.paid === false;
+    body = field('fDate', unpaid || isNew ? 'Date of the session' : 'Date', `<input id="fDate" type="date" value="${esc(x.svcDate || x.date || today())}" required>`) +
+      field('fClient', 'Client name', `<input id="fClient" list="lClient" value="${esc(x.client)}" autocomplete="off" placeholder="Start typing a name"><datalist id="lClient">${opt(uniq(B.clients(D).map(c => c.name)).sort(), '')}</datalist>`) +
+      `<div class="fr"><label for="fService">Service</label>${sv.length ? `<div class="chips">${sv.map((s, i) => `<button type="button" class="chip big" data-a="pickSvc" data-i="${i}">${esc(s.name)}${s.price !== '' && s.price != null ? `<b>${money(s.price)}</b>` : ''}</button>`).join('')}</div>` : `<span class="hint">Tip: add your prices in Settings → Price list to fill this in with one tap.</span>`}<input id="fService" list="lServ" value="${esc(x.service)}" autocomplete="off" placeholder="e.g. 60-minute massage"><datalist id="lServ">${opt(uniq([...sv.map(s => s.name), ...D.income.map(i => i.service), ...B.SERVICES]), '')}</datalist></div>` +
+      `<div class="two">${field('fAmt', 'Price ($)', `<input id="fAmt" type="number" inputmode="decimal" min="0" step="0.01" value="${x.amount ?? ''}">`)}${field('fTip', 'Tip ($)', `<input id="fTip" type="number" inputmode="decimal" min="0" step="0.01" value="${x.tip || ''}" placeholder="0">`)}</div>` +
+      `<div class="fr"><label>Payment</label>${seg('payNow', unpaid ? 'later' : 'now', [['now', 'Paid now'], ['later', 'Not paid yet']])}<input type="hidden" id="fPaid" value="${unpaid ? 'later' : 'now'}"></div>` +
+      `<div id="methodRow"${unpaid ? ' hidden' : ''}>${field('fMethod', 'Paid by', `<select id="fMethod">${opt(B.PAY_IN, x.method || 'Card')}</select>`)}</div>` +
       field('fNote', 'Note (optional)', `<input id="fNote" value="${esc(x.note)}">`);
   } else if (kind === 'expense') {
-    body = field('fDate', 'Date', `<input id="fDate" type="date" value="${esc(x.date || B.todayStr())}" required>`) +
+    body = field('fDate', 'Date', `<input id="fDate" type="date" value="${esc(x.date || today())}" required>`) +
       field('fVendor', 'Paid to (store or company)', `<input id="fVendor" list="lVen" value="${esc(x.vendor)}" autocomplete="off" placeholder="e.g. Massage Warehouse"><datalist id="lVen">${opt(uniq(D.expense.map(i => i.vendor)).sort(), '')}</datalist>`) +
       field('fCat', 'Category', `<select id="fCat">${B.CATS.map(c => `<option value="${c[0]}"${(x.cat || 'supplies') === c[0] ? ' selected' : ''}>${esc(c[1])}</option>`).join('')}</select>`) +
-      `<div class="two">${field('fAmt', 'Amount ($)', `<input id="fAmt" type="number" inputmode="decimal" min="0" step="0.01" value="${x.amount ?? ''}">`)}${field('fMethod', 'Paid with', `<select id="fMethod">${opt(B.PAY_OUT, x.method || 'Debit card')}</select>`)}</div>` +
+      `<div class="two">${field('fAmt', 'Amount ($)', `<input id="fAmt" type="number" inputmode="decimal" min="0" step="0.01" value="${x.amount ?? ''}">`)}${field('fMethod', 'Paid with', `<select id="fMethod">${opt(uniq([...B.PAY_OUT, x.method]), x.method || 'Debit card')}</select>`)}</div>` +
       `<div class="fr"><label>Receipt</label><div class="photo"><span id="phPrev">${x.photo ? '<span class="hint">Photo saved</span>' : ''}</span><label class="btn ghost">${x.photo ? 'Replace photo' : 'Take or choose a photo'}<input type="file" id="fPhoto" accept="image/*" hidden></label></div>
        <label class="ck"><input type="checkbox" id="fRec"${x.receipt || isNew ? ' checked' : ''}> I have kept the receipt</label></div>` +
       field('fNote', 'What was it for? (optional)', `<input id="fNote" value="${esc(x.note)}">`);
   } else {
-    body = field('fDate', 'Date', `<input id="fDate" type="date" value="${esc(x.date || B.todayStr())}" required>`) +
+    const fav = B.frequentTrips(D);
+    body = field('fDate', 'Date', `<input id="fDate" type="date" value="${esc(x.date || today())}" required>`) +
+      (fav.length && isNew ? `<div class="fr"><label>Usual trips</label><div class="chips">${fav.map((f, i) => `<button type="button" class="chip big" data-a="pickTrip" data-i="${i}">${esc(f.purpose)}<b>${f.miles} mi</b></button>`).join('')}</div></div>` : '') +
       field('fPurpose', 'Where and why', `<input id="fPurpose" list="lPur" value="${esc(x.purpose)}" autocomplete="off" placeholder="e.g. Home visit – Smith, Oak St"><datalist id="lPur">${opt(uniq(D.trip.map(i => i.purpose)).slice(-30), '')}</datalist>`) +
       field('fMiles', 'Miles (round trip)', `<input id="fMiles" type="number" inputmode="decimal" min="0" step="0.1" value="${x.miles ?? ''}">`) +
       field('fNote', 'Note (optional)', `<input id="fNote" value="${esc(x.note)}">`);
   }
   const title = { income: isNew ? 'Record a session' : 'Edit session', expense: isNew ? 'Add an expense' : 'Edit expense', trip: isNew ? 'Log a business trip' : 'Edit trip' }[kind];
-  openSheet(`<h3>${title}</h3>${body}<div class="err" id="fErr" role="alert"></div><div class="fbtn"><button type="button" class="btn ghost" data-a="close">Cancel</button><button class="btn" type="submit" id="fSave">Save</button></div>`);
-  if (!matchMedia('(pointer:coarse)').matches) setTimeout(() => ($('#fClient') || $('#fVendor') || $('#fPurpose')).focus(), 30);
-  if (kind === 'income') $('#fService').onchange = () => { if (!$('#fAmt').value) { const last = [...D.income].sort(B.byDate).reverse().find(i => i.service === $('#fService').value); if (last) $('#fAmt').value = last.amount } };
+  openSheet(`<h3>${title}</h3>${body}${sheetBtns()}`, () => {
+    const date = g('#fDate'); if (!validDate(date)) return ferr('Please choose a date.');
+    let it;
+    if (kind === 'income') {
+      if (g('#fAmt') === '' || !(gn('#fAmt') >= 0)) return ferr('Please enter the price.');
+      const later = g('#fPaid') === 'later';
+      it = { client: g('#fClient'), service: g('#fService'), amount: gn('#fAmt'), tip: gn('#fTip') || 0, method: later ? '' : g('#fMethod'), note: g('#fNote') };
+      if (later) { it.paid = false; it.svcDate = date } else if (x.svcDate && x.paid !== false) it.svcDate = x.svcDate;
+      if (x.giftId) it.giftId = x.giftId;
+    }
+    else if (kind === 'expense') { if (!(gn('#fAmt') > 0)) return ferr('Please enter the amount.'); it = { vendor: g('#fVendor'), cat: g('#fCat'), amount: gn('#fAmt'), method: g('#fMethod'), receipt: $('#fRec').checked, photo: !!(x.photo || pendingPhoto), note: g('#fNote'), billId: x.billId, bankId: x.bankId } }
+    else { if (!(gn('#fMiles') > 0)) return ferr('Please enter the miles driven.'); it = { purpose: g('#fPurpose'), miles: gn('#fMiles'), note: g('#fNote') } }
+    const full = B.clean(kind, { ...it, date, id: (item && item.id) || newId(), ts: (item && item.ts) || Date.now() });
+    if (kind === 'expense' && pendingPhoto) setDoc(ref('receipts', full.id), { img: pendingPhoto, ts: Date.now() }).catch(saveErr);
+    closeSheet(); if (B.yearOf(date) !== ui.year && B.isPaid(full)) ui.year = B.yearOf(date);
+    put(kind, full); toast(isNew ? 'Saved.' : 'Changes saved.');
+  });
+  focusFirst(kind === 'income' ? '#fClient' : kind === 'expense' ? '#fVendor' : '#fPurpose');
+  if (kind === 'income') $('#fService').onchange = () => { if (!$('#fAmt').value) { const sv = (D.settings.services || []).find(s => s.name === $('#fService').value); const last = sv || [...D.income].sort(B.byDate).reverse().find(i => i.service === $('#fService').value); if (last && (last.price ?? last.amount) !== '') $('#fAmt').value = last.price ?? last.amount } };
   if (kind === 'expense') {
     $('#fVendor').onchange = () => { const last = [...D.expense].sort(B.byDate).reverse().find(i => i.vendor === $('#fVendor').value); if (last && isNew) $('#fCat').value = last.cat };
     $('#fPhoto').onchange = async e => {
@@ -303,48 +594,173 @@ function openForm(kind, item, preset = {}) {
       finally { if ($('#fSave')) $('#fSave').disabled = false }
     };
   }
-  $('#form').onsubmit = e => {
-    e.preventDefault(); const g = id => ($(id) ? $(id).value.trim() : ''), n = id => parseFloat(g(id)), err = m => { $('#fErr').textContent = m };
-    const date = g('#fDate'); if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return err('Please choose a date.');
-    let it;
-    if (kind === 'income') { if (g('#fAmt') === '' || !(n('#fAmt') >= 0)) return err('Please enter the amount paid.'); it = { client: g('#fClient'), service: g('#fService'), amount: n('#fAmt'), tip: n('#fTip') || 0, method: g('#fMethod'), note: g('#fNote') } }
-    else if (kind === 'expense') { if (!(n('#fAmt') > 0)) return err('Please enter the amount.'); it = { vendor: g('#fVendor'), cat: g('#fCat'), amount: n('#fAmt'), method: g('#fMethod'), receipt: $('#fRec').checked, photo: !!(x.photo || pendingPhoto), note: g('#fNote') } }
-    else { if (!(n('#fMiles') > 0)) return err('Please enter the miles driven.'); it = { purpose: g('#fPurpose'), miles: n('#fMiles'), note: g('#fNote') } }
-    const full = B.clean(kind, { ...it, date, id: (item && item.id) || newId(), ts: (item && item.ts) || Date.now() });
-    if (kind === 'expense' && pendingPhoto) setDoc(ref('receipts', full.id), { img: pendingPhoto, ts: Date.now() }).catch(saveErr);
-    closeSheet(); if (B.yearOf(date) !== ui.year) ui.year = B.yearOf(date);
-    put(kind, full); toast(isNew ? 'Saved.' : 'Changes saved.');
-  };
+}
+
+function markPaidForm(id) {
+  const x = D.income.find(i => i.id === id); if (!x) return;
+  openSheet(`<h3>Mark as paid</h3><p class="hint" style="margin-top:0">${esc(x.client || 'Client')} · ${esc(x.service)} on ${fdateY(x.svcDate || x.date)}</p>
+    ${field('fDate', 'Date the money came in', `<input id="fDate" type="date" value="${today()}">`)}
+    <div class="two">${field('fAmt', 'Amount paid ($)', `<input id="fAmt" type="number" inputmode="decimal" min="0" step="0.01" value="${x.amount}">`)}${field('fTip', 'Tip ($)', `<input id="fTip" type="number" inputmode="decimal" min="0" step="0.01" placeholder="0">`)}</div>
+    ${field('fMethod', 'Paid by', `<select id="fMethod">${opt(B.PAY_IN, 'Card')}</select>`)}${sheetBtns('Mark paid')}`, () => {
+    const date = g('#fDate'); if (!validDate(date)) return ferr('Please choose a date.');
+    const full = B.clean('income', { ...x, paid: true, svcDate: x.svcDate || x.date, date, amount: gn('#fAmt') || 0, tip: gn('#fTip') || 0, method: g('#fMethod') });
+    closeSheet(); put('income', full); toast('Marked as paid.');
+  });
+}
+function clientForm(key, name) {
+  const info = D.clients.find(x => x.id === key) || { name };
+  openSheet(`<h3>${key ? 'Client details' : 'Add a client'}</h3>
+    ${field('cName', 'Name', `<input id="cName" value="${esc(info.name || name || '')}"${key ? ' readonly' : ''}>`)}
+    ${field('cPhone', 'Phone', `<input id="cPhone" type="tel" inputmode="tel" value="${esc(info.phone)}">`)}
+    ${field('cEmail', 'Email', `<input id="cEmail" type="email" inputmode="email" value="${esc(info.email)}">`)}
+    ${field('cBday', 'Birthday (optional)', `<input id="cBday" value="${esc(info.birthday)}" placeholder="e.g. March 14">`)}
+    <div class="fr"><label for="cNotes">Notes</label><textarea id="cNotes" rows="4" placeholder="Pressure preferences, areas to avoid, health notes…">${esc(info.notes)}</textarea></div>${sheetBtns()}`, () => {
+    const nm = g('#cName'); if (!nm) return ferr('Please enter a name.');
+    const id = key || B.clientKey(nm);
+    closeSheet(); put('clients', { id, name: nm.slice(0, 80), phone: g('#cPhone').slice(0, 40), email: g('#cEmail').slice(0, 120), birthday: g('#cBday').slice(0, 40), notes: g('#cNotes').slice(0, 2000), ts: Date.now() });
+    toast('Saved.'); if (!key) go('client:' + id);
+  });
+  focusFirst(key ? '#cPhone' : '#cName');
+}
+function billForm(b) {
+  const x = b || { day: 1, start: today().slice(0, 8) + '01', active: true, cat: 'rent', method: 'Bank transfer' };
+  openSheet(`<h3>${b ? 'Edit monthly bill' : 'Add a monthly bill'}</h3>
+    ${field('bVendor', 'Paid to', `<input id="bVendor" value="${esc(x.vendor)}" placeholder="e.g. Studio rent – Main St">`)}
+    ${field('bCat', 'Category', `<select id="bCat">${B.CATS.map(c => `<option value="${c[0]}"${x.cat === c[0] ? ' selected' : ''}>${esc(c[1])}</option>`).join('')}</select>`)}
+    <div class="two">${field('bAmt', 'Amount each month ($)', `<input id="bAmt" type="number" inputmode="decimal" min="0" step="0.01" value="${x.amount ?? ''}">`)}${field('bDay', 'Day of the month', `<input id="bDay" type="number" inputmode="numeric" min="1" max="31" value="${x.day}">`)}</div>
+    <div class="two">${field('bStart', 'Starting', `<input id="bStart" type="date" value="${esc(x.start)}">`)}${field('bMethod', 'Paid with', `<select id="bMethod">${opt(B.PAY_OUT, x.method)}</select>`)}</div>
+    <label class="ck"><input type="checkbox" id="bActive"${x.active ? ' checked' : ''}> Active (uncheck to pause it)</label>
+    <p class="hint">Months already past the start date are added right away, so you can catch up on earlier ones.</p>${sheetBtns()}`, () => {
+    if (!g('#bVendor')) return ferr('Please say who the bill is paid to.');
+    if (!(gn('#bAmt') > 0)) return ferr('Please enter the amount.');
+    const day = Math.round(gn('#bDay')); if (!(day >= 1 && day <= 31)) return ferr('The day should be between 1 and 31.');
+    if (!validDate(g('#bStart'))) return ferr('Please choose a starting date.');
+    closeSheet(); put('bills', { id: (b && b.id) || newId(), vendor: g('#bVendor').slice(0, 100), cat: g('#bCat'), amount: B.r2(gn('#bAmt')), day, start: g('#bStart'), method: g('#bMethod'), active: $('#bActive').checked, skip: (b && b.skip) || [], ts: Date.now() });
+    toast('Monthly bill saved.'); addDueBills();
+  });
+  focusFirst('#bVendor');
+}
+function taxPayForm(q, amt) {
+  openSheet(`<h3>Record an estimated tax payment</h3><p class="hint" style="margin-top:0">For payment ${q} of ${ui.year}. Record it after you've paid the IRS.</p>
+    <div class="two">${field('tAmt', 'Amount paid ($)', `<input id="tAmt" type="number" inputmode="decimal" min="0" step="0.01" value="${+amt || ''}">`)}${field('tDate', 'Date paid', `<input id="tDate" type="date" value="${today()}">`)}</div>
+    ${field('tNote', 'Note (optional)', `<input id="tNote" placeholder="e.g. IRS Direct Pay confirmation #">`)}${sheetBtns()}`, () => {
+    if (!(gn('#tAmt') > 0)) return ferr('Please enter the amount.'); if (!validDate(g('#tDate'))) return ferr('Please choose a date.');
+    closeSheet(); put('taxpay', { id: newId(), year: ui.year, q: +q, amount: B.r2(gn('#tAmt')), date: g('#tDate'), note: g('#tNote').slice(0, 200), ts: Date.now() }); toast('Payment recorded.');
+  });
+}
+function giftForm(gift) {
+  const n = D.gifts.length + 1, x = gift || { kind: 'gift', code: `GC-${String(n).padStart(4, '0')}`, date: today(), method: 'Card' };
+  const sv = (D.settings.services || []).filter(s => s.name && s.price !== '');
+  openSheet(`<h3>${gift ? 'Edit' : 'Sell a gift certificate or package'}</h3>
+    <div class="fr">${seg('giftKind', x.kind, [['gift', 'Gift certificate ($)'], ['package', 'Package of sessions']])}<input type="hidden" id="gKind" value="${x.kind}"></div>
+    <div class="two">${field('gFor', 'For (who will use it)', `<input id="gFor" value="${esc(x.recipient)}">`)}${field('gBy', 'Bought by', `<input id="gBy" list="lClient2" value="${esc(x.buyer)}"><datalist id="lClient2">${opt(uniq(B.clients(D).map(c => c.name)), '')}</datalist>`)}</div>
+    <div id="gGift"${x.kind === 'package' ? ' hidden' : ''}>${field('gVal', 'Gift amount ($)', `<input id="gVal" type="number" inputmode="decimal" min="0" step="0.01" value="${x.value ?? ''}">`)}</div>
+    <div id="gPack"${x.kind === 'package' ? '' : ' hidden'}><div class="two">${field('gSess', 'Number of sessions', `<input id="gSess" type="number" inputmode="numeric" min="1" step="1" value="${x.sessions ?? 5}">`)}${field('gSvc', 'Service', `<input id="gSvc" list="lServ2" value="${esc(x.service || (sv[0] && sv[0].name) || '')}"><datalist id="lServ2">${opt(sv.map(s => s.name), '')}</datalist>`)}</div></div>
+    <div class="two">${field('gPrice', 'Price paid ($)', `<input id="gPrice" type="number" inputmode="decimal" min="0" step="0.01" value="${x.price ?? ''}">`)}${field('gMethod', 'Paid by', `<select id="gMethod">${opt(B.PAY_IN.filter(m => m !== 'Gift certificate'), x.method)}</select>`)}</div>
+    <div class="two">${field('gDate', 'Date sold', `<input id="gDate" type="date" value="${esc(x.date)}">`)}${field('gCode', 'Certificate number', `<input id="gCode" value="${esc(x.code)}">`)}</div>
+    ${field('gExp', 'Good until (optional)', `<input id="gExp" type="date" value="${esc(x.expires)}">`)}${sheetBtns(gift ? 'Save' : 'Sell')}`, () => {
+    const kind = g('#gKind'), price = gn('#gPrice'), date = g('#gDate');
+    if (!validDate(date)) return ferr('Please choose the date sold.');
+    if (kind === 'gift' && !(gn('#gVal') > 0)) return ferr('Please enter the gift amount.');
+    if (kind === 'package' && !(Math.round(gn('#gSess')) > 0)) return ferr('Please enter the number of sessions.');
+    if (!(price >= 0) || g('#gPrice') === '') return ferr('Please enter the price paid.');
+    const id = (gift && gift.id) || newId();
+    const doc_ = { id, kind, code: g('#gCode').slice(0, 30) || id, recipient: g('#gFor').slice(0, 80), buyer: g('#gBy').slice(0, 80), value: kind === 'gift' ? B.r2(gn('#gVal')) : 0, sessions: kind === 'package' ? Math.round(gn('#gSess')) : 0, service: g('#gSvc').slice(0, 80), price: B.r2(price), method: g('#gMethod'), date, expires: validDate(g('#gExp')) ? g('#gExp') : '', used: (gift && gift.used) || [], ts: (gift && gift.ts) || Date.now() };
+    closeSheet(); put('gifts', doc_);
+    // the sale is income the day it's paid for
+    put('income', B.clean('income', { id: 'gift-' + id, date, client: doc_.buyer || doc_.recipient, service: kind === 'package' ? `Package of ${doc_.sessions} sessions (${doc_.code})` : `Gift certificate ${doc_.code}${doc_.recipient ? ' for ' + doc_.recipient : ''}`, amount: doc_.price, tip: 0, method: doc_.method, note: '' }));
+    toast(gift ? 'Saved.' : 'Sold. The payment is in your income.');
+  });
+}
+function useGiftForm(id) {
+  const gf = D.gifts.find(x => x.id === id); if (!gf) return;
+  const left = B.giftLeft(gf), sv = (D.settings.services || []).filter(s => s.name);
+  openSheet(`<h3>Use ${esc(gf.code)}</h3><p class="hint" style="margin-top:0">${gf.kind === 'package' ? `${plural(left, 'session')} left` : `${money(left)} left`}${gf.recipient ? ' · for ' + esc(gf.recipient) : ''}</p>
+    ${field('uDate', 'Date of the session', `<input id="uDate" type="date" value="${today()}">`)}
+    ${field('uClient', 'Client', `<input id="uClient" value="${esc(gf.recipient || gf.buyer)}">`)}
+    ${field('uSvc', 'Service', `<input id="uSvc" list="lServ3" value="${esc(gf.service || (sv[0] && sv[0].name) || '')}"><datalist id="lServ3">${opt(sv.map(s => s.name), '')}</datalist>`)}
+    <div class="two">${gf.kind === 'package' ? '' : field('uAmt', 'Amount used ($)', `<input id="uAmt" type="number" inputmode="decimal" min="0" step="0.01" value="${Math.min(left, +((sv.find(s => s.name === gf.service) || sv[0] || {}).price) || left)}">`)}${field('uTip', 'Tip ($)', `<input id="uTip" type="number" inputmode="decimal" min="0" step="0.01" placeholder="0">`)}</div>${sheetBtns('Use it')}`, () => {
+    const date = g('#uDate'); if (!validDate(date)) return ferr('Please choose a date.');
+    const amt = gf.kind === 'package' ? 0 : B.r2(gn('#uAmt')); if (gf.kind !== 'package' && !(amt > 0 && amt <= left + 0.001)) return ferr(`The amount should be between $0.01 and ${money(left)}.`);
+    const incomeId = newId();
+    // no new money changes hands (it was counted when sold), so the session is $0 plus any tip
+    put('income', B.clean('income', { id: incomeId, date, client: g('#uClient'), service: `${g('#uSvc') || 'Session'} (paid with ${gf.code})`, amount: 0, tip: gn('#uTip') || 0, method: 'Gift certificate', giftId: gf.id, note: gf.kind === 'package' ? '' : `${money(amt)} used` }), true);
+    put('gifts', { ...gf, used: [...(gf.used || []), { date, amount: amt, incomeId }] });
+    closeSheet(); toast(`Used. ${gf.kind === 'package' ? plural(left - 1, 'session') : money(left - amt)} left.`);
+  });
 }
 
 // ---------- actions ----------
 const A = {
   close: closeSheet,
-  addMenu: () => openSheet(`<h3>What would you like to add?</h3><div class="pick"><button type="button" class="bigb" data-new="income">Record a session</button><button type="button" class="bigb alt" data-new="expense">Add an expense</button><button type="button" class="bigb alt" data-new="trip">Log a business trip</button></div><div class="fbtn"><button type="button" class="btn ghost" data-a="close">Cancel</button></div>`),
+  addMenu: () => openSheet(`<h3>What would you like to add?</h3><div class="pick"><button type="button" class="bigb" data-new="income">Record a session</button><button type="button" class="bigb alt" data-new="expense">Add an expense</button><button type="button" class="bigb alt" data-new="trip">Log a business trip</button><button type="button" class="bigb alt" data-a="sellGift">Sell a gift certificate or package</button></div><div class="fbtn"><button type="button" class="btn ghost" data-a="close">Cancel</button></div>`),
   incMode: b => { ui.incMode = b.dataset.m; ui.q = ''; render() },
+  expMode: b => { ui.expMode = b.dataset.m; ui.q = ''; render() },
+  bankTab: b => { ui.bankTab = b.dataset.m; render() },
+  rep: b => { ui.rep = b.dataset.m; render() },
+  payNow: b => { $('#fPaid').value = b.dataset.m; $('#methodRow').hidden = b.dataset.m === 'later'; for (const x of b.parentNode.children) x.setAttribute('aria-pressed', x === b) },
+  giftKind: b => { $('#gKind').value = b.dataset.m; $('#gGift').hidden = b.dataset.m !== 'gift'; $('#gPack').hidden = b.dataset.m !== 'package'; for (const x of b.parentNode.children) x.setAttribute('aria-pressed', x === b) },
+  pickSvc: b => { const s = (D.settings.services || []).filter(s => s.name)[+b.dataset.i]; if (!s) return; $('#fService').value = s.name; if (s.price !== '' && s.price != null) $('#fAmt').value = s.price; for (const x of b.parentNode.children) x.classList.toggle('on', x === b) },
+  pickTrip: b => { const f = B.frequentTrips(D)[+b.dataset.i]; if (f) { $('#fPurpose').value = f.purpose; $('#fMiles').value = f.miles } },
+  quickTrip: b => { const f = B.frequentTrips(D)[+b.dataset.i]; if (!f) return; const x = B.clean('trip', { id: newId(), date: today(), purpose: f.purpose, miles: f.miles }); put('trip', x); toast(`Logged ${f.miles} miles for today.`, () => remove('trip', x.id)) },
   bookAgain: b => { const last = [...D.income].sort(B.byDate).reverse().find(i => i.client === b.dataset.c) || {}; openForm('income', null, { client: b.dataset.c, service: last.service, amount: last.amount, method: last.method }) },
-  noReceipt: (b, e) => { e.preventDefault(); ui.flt = 'noreceipt'; ui.cat = ''; ui.q = ''; go('expense') },
+  newClient: () => clientForm('', ''),
+  editClient: b => { const c = B.clients(D).find(x => x.key === b.dataset.k); clientForm(b.dataset.k, c && c.name) },
+  toClients: (b, e) => { e.preventDefault(); ui.incMode = 'clients'; go('income') },
+  markPaid: b => markPaidForm(b.dataset.id),
+  noReceipt: (b, e) => { e.preventDefault(); ui.flt = 'noreceipt'; ui.cat = ''; ui.q = ''; ui.expMode = 'list'; go('expense') },
+  catChip: b => { ui.cat = ui.cat === b.dataset.c ? '' : b.dataset.c; render() },
   photo: b => showReceipt(b.dataset.id),
+  newBill: () => billForm(null),
+  editBill: b => billForm(D.bills.find(x => x.id === b.dataset.id)),
+  taxPay: b => taxPayForm(b.dataset.q, b.dataset.amt),
+  sellGift: () => giftForm(null),
+  editGift: b => giftForm(D.gifts.find(x => x.id === b.dataset.id)),
+  useGift: b => useGiftForm(b.dataset.id),
+  addSvc: () => $('#svcRows').insertAdjacentHTML('beforeend', svcRow({ name: '', price: '' })),
+  rmSvc: b => b.closest('.svc').remove(),
+  syncBank: () => syncBank(true),
+  unlinkBank: async () => { await setDoc(privRef(), { access: '', accounts: [], lastSync: '', since: '' }); toast('Bank disconnected. Transactions already brought in stay here.') },
+  bank: b => bankAct(b.dataset.id, b.dataset.do, (document.querySelector(`select[data-cat="${CSS.escape(b.dataset.id)}"]`) || {}).value),
+  bankNoMatch: b => { const t = D.bank.find(x => x.id === b.dataset.id); if (t) put('bank', { ...t, noMatch: true }) },
+  bankUndo: b => bankUndo(b.dataset.id),
+  acceptAll: () => {
+    let n = 0;
+    for (const t of D.bank.filter(t => t.status === 'review')) { const s = K.suggest(t, D); if (s.action === 'match' || s.why || (s.action === 'expense' && s.cat)) { bankAct(t.id, s.action, s.cat); n++ } }
+    toast(`Done: ${plural(n, 'transaction')} sorted.`);
+  },
+  printRep: () => window.print(),
+  csvRep: () => { const r = reportData(); sendFile(`${fileBase()} ${r.title} ${r.sub.replace(/[^\w -]/g, '')}.csv`.slice(0, 120), B.toCsv([r.head, ...r.rows]), 'text/csv') },
   dlEntries: () => sendFile(`${fileBase()} ${ui.year} entries.csv`, B.entriesCsv(D, ui.year), 'text/csv'),
   dlSummary: () => sendFile(`${fileBase()} ${ui.year} tax summary.csv`, B.summaryCsv(D, ui.year), 'text/csv'),
-  backup: () => sendFile(`${fileBase()} backup ${B.todayStr()}.json`, JSON.stringify({ app: 'yolandas-workbook', version: 1, saved: B.todayStr(), income: D.income, expense: D.expense, trip: D.trip, settings: D.settings }, null, 1), 'application/json'),
+  backup: () => sendFile(`${fileBase()} backup ${today()}.json`, JSON.stringify({ app: 'yolandas-workbook', version: 2, saved: today(), income: D.income, expense: D.expense, trip: D.trip, clients: D.clients, bills: D.bills, taxpay: D.taxpay, gifts: D.gifts, settings: { biz: D.settings.biz, setAside: D.settings.setAside, rates: D.settings.rates, services: D.settings.services } }, null, 1), 'application/json'),
   signout: () => { stop(); signOut(auth) },
 };
 async function restore(file) {
   let j; try { j = JSON.parse(await file.text()) } catch (e) { return toast('That file is not a backup from this app.') }
   const ops = [];
-  for (const k of KINDS) for (const x of (Array.isArray(j[k]) ? j[k] : [])) if (x && typeof x === 'object' && x.id && x.date) ops.push([k, B.clean(k, x)]);
+  for (const k of ['income', 'expense', 'trip']) for (const x of (Array.isArray(j[k]) ? j[k] : [])) if (x && typeof x === 'object' && x.id && x.date) ops.push([k, B.clean(k, x)]);
+  for (const k of ['clients', 'bills', 'taxpay', 'gifts']) for (const x of (Array.isArray(j[k]) ? j[k] : [])) if (x && typeof x === 'object' && x.id) ops.push([k, JSON.parse(JSON.stringify({ ...x, id: B.cleanId(x.id) }))]);
   if (!ops.length && !j.settings) return toast('That file is not a backup from this app.');
   for (let i = 0; i < ops.length; i += 400) { const b = writeBatch(fdb); for (const [k, x] of ops.slice(i, i + 400)) b.set(ref(k, x.id), x); await b.commit().catch(saveErr) }
-  if (j.settings && typeof j.settings === 'object') { const s = j.settings; D.settings = { ...D.settings, biz: String(s.biz || D.settings.biz || '').slice(0, 60), setAside: +s.setAside || D.settings.setAside, rates: { ...(D.settings.rates || {}), ...(s.rates || {}) } }; putSettings() }
-  toast(`Restored ${plural(ops.length, 'entry').replace('entrys', 'entries')}.`);
+  if (j.settings && typeof j.settings === 'object') { const s = j.settings; putSettings({ biz: String(s.biz || D.settings.biz || '').slice(0, 60), setAside: +s.setAside || D.settings.setAside, rates: { ...(D.settings.rates || {}), ...(s.rates || {}) }, ...(Array.isArray(s.services) ? { services: s.services.slice(0, 40).map(v => ({ name: String(v.name || '').slice(0, 80), price: v.price === '' ? '' : B.r2(v.price) })) } : {}) }) }
+  toast(`Restored ${ops.length === 1 ? '1 entry' : ops.length + ' entries'}.`);
+}
+async function importCsv(file) {
+  const r = K.fromCsv(await file.text(), 'Bank statement');
+  if (r.error) return toast(r.error);
+  const have = new Set(D.bank.map(t => t.id)); let n = 0;
+  for (const t of r.rows) if (!have.has(t.id)) { put('bank', { ...t, status: 'review', link: '', ts: Date.now() }, true); n++ }
+  ui.bankTab = 'review'; render();
+  toast(n ? `${plural(n, 'transaction')} to review.` : 'Those transactions were already here.');
 }
 
+// ---------- routing & events ----------
 function go(view) { if (location.hash !== '#' + view) location.hash = view; else route() }
 function route() {
-  const v = location.hash.slice(1) || 'home';
+  const h = decodeURIComponent(location.hash.slice(1)) || 'home', [v, arg = ''] = h.split(':');
   if (v !== ui.view) { if (!(v === 'expense' && ui.flt)) { ui.q = ''; ui.cat = ''; ui.flt = '' } }
-  ui.view = VIEWS[v] ? v : 'home'; closeSheet(); render(); window.scrollTo(0, 0);
+  ui.view = VIEWS[v] ? v : 'home'; ui.arg = arg; closeSheet(); render(); window.scrollTo(0, 0);
 }
 addEventListener('hashchange', route);
 
@@ -357,17 +773,31 @@ document.addEventListener('click', e => {
 });
 document.addEventListener('input', e => { if (e.target.id === 'q') { ui.q = e.target.value; refocus = true; render() } });
 document.addEventListener('change', e => {
-  const id = e.target.id;
-  if (id === 'catF') { ui.cat = e.target.value; render() }
-  else if (id === 'nrF') { ui.flt = e.target.checked ? 'noreceipt' : ''; render() }
-  else if (id === 'yearSel') { ui.year = parseInt(e.target.value, 10); render() }
-  else if (id === 'restore' && e.target.files[0]) restore(e.target.files[0]);
+  const t = e.target, id = t.id;
+  if (id === 'catF') { ui.cat = t.value; render() }
+  else if (id === 'nrF') { ui.flt = t.checked ? 'noreceipt' : ''; render() }
+  else if (id === 'yearSel') { ui.year = parseInt(t.value, 10); render() }
+  else if (id === 'perSel') { ui.period = t.value; render() }
+  else if (id === 'pFrom') { ui.from = t.value; render() }
+  else if (id === 'pTo') { ui.to = t.value; render() }
+  else if (id === 'restore' && t.files[0]) restore(t.files[0]);
+  else if (id === 'csvIn' && t.files[0]) { importCsv(t.files[0]); t.value = '' }
+  else if (t.dataset.a === 'acctUse') { const accounts = (bankPriv.accounts || []).map(a => a.key === t.dataset.k ? { ...a, use: t.checked } : a); bankPriv = { ...bankPriv, accounts }; setDoc(privRef(), bankPriv).catch(saveErr) }
 });
 document.addEventListener('submit', e => {
-  if (e.target.id !== 'setF') return; e.preventDefault();
-  const r = parseFloat($('#sRate').value);
-  D.settings = { ...D.settings, biz: $('#sBiz').value.trim().slice(0, 60), setAside: Math.max(0, Math.min(60, parseFloat($('#sPct').value) || 0)), rates: { ...(D.settings.rates || {}), ...(r >= 0 ? { [ui.year]: r } : {}) } };
-  putSettings(); toast('Settings saved.');
+  const f = e.target;
+  if (f.id === 'setF') {
+    e.preventDefault(); const r = parseFloat($('#sRate').value);
+    putSettings({ biz: $('#sBiz').value.trim().slice(0, 60), setAside: Math.max(0, Math.min(60, parseFloat($('#sPct').value) || 0)), rates: { ...(D.settings.rates || {}), ...(r >= 0 ? { [ui.year]: r } : {}) } });
+    toast('Settings saved.');
+  } else if (f.id === 'svcF') {
+    e.preventDefault();
+    const services = [...document.querySelectorAll('#svcRows .svc')].map(r => ({ name: r.querySelector('.sN').value.trim().slice(0, 80), price: r.querySelector('.sP').value === '' ? '' : B.r2(r.querySelector('.sP').value) })).filter(s => s.name).slice(0, 40);
+    putSettings({ services }); toast('Price list saved.');
+  } else if (f.id === 'bankF') {
+    e.preventDefault(); const tok = $('#bTok').value.trim(); if (!tok) return toast('Paste the setup token from SimpleFIN first.');
+    connectBank(tok, validDate($('#bSince').value) ? $('#bSince').value : '');
+  }
 });
 $('#modal').addEventListener('click', e => { if (e.target.id === 'modal') closeSheet() });
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('#modal').hidden) closeSheet() });
