@@ -1,0 +1,20 @@
+rules_version = '2';
+// Yolanda's Workbook: only the Google accounts listed below can open or change the books.
+// To add someone (for example Yolanda), add her Gmail address to the list, then press Publish.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function allowed() {
+      return request.auth != null
+        && request.auth.token.email_verified == true
+        && request.auth.token.email.lower() in [
+          'name@gmail.com'  // replace with the real address(es)
+        ];
+    }
+    match /books/{book} {
+      allow read, write: if allowed();
+      match /{rest=**} {
+        allow read, write: if allowed();
+      }
+    }
+  }
+}
