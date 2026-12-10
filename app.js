@@ -1,10 +1,11 @@
 // Yolanda's Workbook: screens, sign-in and Firebase sync. The math lives in books.js, the bank in bank.js.
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/13.2.0/firebase-app.js';
-import { getAuth, GoogleAuthProvider, signInWithPopup, signInWithRedirect, getRedirectResult, onAuthStateChanged, signOut } from 'https://www.gstatic.com/firebasejs/13.2.0/firebase-auth.js';
+import { getAuth, GoogleAuthProvider, signInWithPopup, signInWithRedirect, getRedirectResult, onAuthStateChanged, signOut, reauthenticateWithPopup } from 'https://www.gstatic.com/firebasejs/13.2.0/firebase-auth.js';
 import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager, doc, collection, onSnapshot, setDoc, deleteDoc, getDoc, writeBatch } from 'https://www.gstatic.com/firebasejs/13.2.0/firebase-firestore.js';
 import { firebaseConfig, BOOK } from './config.js';
 import * as B from './books.js';
 import * as K from './bank.js';
+import * as G from './giftcard.js';
 
 // ---------- helpers ----------
 const $ = s => document.querySelector(s);
@@ -485,7 +486,8 @@ function giftsV() {
   const card = g => { const left = B.giftLeft(g), used = g.used || []; return `<article class="card gcard"><div class="qh"><b>${esc(g.code)} · ${g.kind === 'package' ? `${g.sessions}-session package` : `${money(g.value)} gift certificate`}</b>${pill(g.kind === 'package' ? `${plural(left, 'session')} left` : `${money(left)} left`, left ? 'ok' : '')}</div>
     <div class="hint">${g.recipient ? `For ${esc(g.recipient)} · ` : ''}${g.buyer ? `bought by ${esc(g.buyer)} · ` : ''}sold ${fdateY(g.date)} for ${money(g.price)}${g.expires ? ` · good until ${fdateY(g.expires)}` : ''}</div>
     ${used.length ? `<div class="hint">Used: ${used.map(u => `${fdate(u.date)}${g.kind === 'package' ? '' : ' ' + money(u.amount)}`).join(', ')}</div>` : ''}
-    <div class="bact">${left ? `<button class="btn" data-a="useGift" data-id="${esc(g.id)}">Use it for a session</button>` : ''}<button class="rb" data-a="editGift" data-id="${esc(g.id)}">Edit</button><button class="rb del" data-del="gifts" data-id="${esc(g.id)}">Delete</button></div></article>` };
+    ${g.sentAt ? `<div class="hint">Emailed to ${esc(g.email)} on ${fdateY(g.sentAt)}</div>` : ''}
+    <div class="bact">${left ? `<button class="btn" data-a="useGift" data-id="${esc(g.id)}">Use it for a session</button><button class="btn ghost" data-a="emailGift" data-id="${esc(g.id)}">${g.sentAt ? 'Send again' : 'Email it'}</button>` : ''}<button class="rb" data-a="editGift" data-id="${esc(g.id)}">Edit</button><button class="rb del" data-del="gifts" data-id="${esc(g.id)}">Delete</button></div></article>` };
   return `${head('Gift certificates &amp; packages', '<button class="btn cta" data-a="sellGift">+ Sell one</button>')}<p class="lead">Sell a gift certificate (a dollar amount) or a package (a set number of sessions), then use it up session by session. The sale counts as income the day it's paid for; using it later adds a $0 session so your client history stays complete.</p>
   ${D.gifts.length ? `<div class="stats"><div><span>Gift certificate money still owed</span><b>${money(s.owedGift)}</b></div><div><span>Package sessions still owed</span><b>${s.owedSessions}</b></div><div><span>Active</span><b>${open.length}</b></div></div>` : ''}
   ${open.length ? `<h3>Active</h3><div class="qgrid">${open.map(card).join('')}</div>` : `<p class="empty">${D.gifts.length ? 'No active gift certificates or packages.' : 'None sold yet.'}</p>`}
@@ -661,19 +663,72 @@ function giftForm(gift) {
     <div id="gPack"${x.kind === 'package' ? '' : ' hidden'}><div class="two">${field('gSess', 'Number of sessions', `<input id="gSess" type="number" inputmode="numeric" min="1" step="1" value="${x.sessions ?? 5}">`)}${field('gSvc', 'Service', `<input id="gSvc" list="lServ2" value="${esc(x.service || (sv[0] && sv[0].name) || '')}"><datalist id="lServ2">${opt(sv.map(s => s.name), '')}</datalist>`)}</div></div>
     <div class="two">${field('gPrice', 'Price paid ($)', `<input id="gPrice" type="number" inputmode="decimal" min="0" step="0.01" value="${x.price ?? ''}">`)}${field('gMethod', 'Paid by', `<select id="gMethod">${opt(B.PAY_IN.filter(m => m !== 'Gift certificate'), x.method)}</select>`)}</div>
     <div class="two">${field('gDate', 'Date sold', `<input id="gDate" type="date" value="${esc(x.date)}">`)}${field('gCode', 'Certificate number', `<input id="gCode" value="${esc(x.code)}">`)}</div>
-    ${field('gExp', 'Good until (optional)', `<input id="gExp" type="date" value="${esc(x.expires)}">`)}${sheetBtns(gift ? 'Save' : 'Sell')}`, () => {
+    ${field('gExp', 'Good until (optional)', `<input id="gExp" type="date" value="${esc(x.expires)}">`)}
+    ${field('gEmail', 'Email it to (optional)', `<input id="gEmail" type="email" inputmode="email" autocomplete="off" value="${esc(x.email)}" placeholder="name@example.com">`)}${sheetBtns(gift ? 'Save' : 'Sell')}`, () => {
     const kind = g('#gKind'), price = gn('#gPrice'), date = g('#gDate');
     if (!validDate(date)) return ferr('Please choose the date sold.');
     if (kind === 'gift' && !(gn('#gVal') > 0)) return ferr('Please enter the gift amount.');
     if (kind === 'package' && !(Math.round(gn('#gSess')) > 0)) return ferr('Please enter the number of sessions.');
     if (!(price >= 0) || g('#gPrice') === '') return ferr('Please enter the price paid.');
+    const email = g('#gEmail').slice(0, 120); if (email && !G.validEmail(email)) return ferr('That email address does not look right.');
     const id = (gift && gift.id) || newId();
-    const doc_ = { id, kind, code: g('#gCode').slice(0, 30) || id, recipient: g('#gFor').slice(0, 80), buyer: g('#gBy').slice(0, 80), value: kind === 'gift' ? B.r2(gn('#gVal')) : 0, sessions: kind === 'package' ? Math.round(gn('#gSess')) : 0, service: g('#gSvc').slice(0, 80), price: B.r2(price), method: g('#gMethod'), date, expires: validDate(g('#gExp')) ? g('#gExp') : '', used: (gift && gift.used) || [], ts: (gift && gift.ts) || Date.now() };
+    const doc_ = { id, kind, code: g('#gCode').slice(0, 30) || id, recipient: g('#gFor').slice(0, 80), buyer: g('#gBy').slice(0, 80), value: kind === 'gift' ? B.r2(gn('#gVal')) : 0, sessions: kind === 'package' ? Math.round(gn('#gSess')) : 0, service: g('#gSvc').slice(0, 80), price: B.r2(price), method: g('#gMethod'), date, expires: validDate(g('#gExp')) ? g('#gExp') : '', used: (gift && gift.used) || [], ts: (gift && gift.ts) || Date.now(), email, sentAt: (gift && gift.sentAt && gift.email === email) ? gift.sentAt : '' };
     closeSheet(); put('gifts', doc_);
     // the sale is income the day it's paid for
     put('income', B.clean('income', { id: 'gift-' + id, date, client: doc_.buyer || doc_.recipient, service: kind === 'package' ? `Package of ${doc_.sessions} sessions (${doc_.code})` : `Gift certificate ${doc_.code}${doc_.recipient ? ' for ' + doc_.recipient : ''}`, amount: doc_.price, tip: 0, method: doc_.method, note: '' }));
     toast(gift ? 'Saved.' : 'Sold. The payment is in your income.');
+    // a new sale, or a new address: show the card so she can check it and send it
+    if (email && !doc_.sentAt) emailGiftForm(id);
   });
+}
+// permission to send is only asked for when she first sends a card; it lasts about an hour
+let mail = null;
+async function mailToken() {
+  if (mail && mail.until > Date.now()) return mail.token;
+  const p = new GoogleAuthProvider(); p.addScope('https://www.googleapis.com/auth/gmail.send'); p.setCustomParameters({ login_hint: ui.user.email });
+  const res = await reauthenticateWithPopup(auth.currentUser, p);
+  const token = GoogleAuthProvider.credentialFromResult(res)?.accessToken;
+  if (!token) throw new Error('Google did not give permission to send. Try again.');
+  mail = { token, until: Date.now() + 50 * 60e3 };
+  return token;
+}
+const bizName = () => D.settings.biz || "Yolanda's Workbook";
+function emailGiftForm(id) {
+  const gf = D.gifts.find(x => x.id === id); if (!gf) return;
+  const biz = bizName();
+  let card = null;
+  openSheet(`<h3>Email this gift card</h3>
+    <div class="receipt" id="gcPrev"><p class="empty">Making the card…</p></div>
+    ${field('mTo', 'Send to', `<input id="mTo" type="email" inputmode="email" autocomplete="off" value="${esc(gf.email)}" placeholder="name@example.com">`)}
+    ${field('mNote', 'Message', `<textarea id="mNote" rows="5">${esc(G.noteFor(gf, biz))}</textarea>`)}
+    <p class="hint">It goes from ${esc(ui.user.email)}. The first time, Google asks you to allow this app to send email.</p>
+    ${D.settings.biz ? '' : '<p class="hint">Tip: add your business name in Settings so it shows on the card.</p>'}
+    <div class="fbtn" style="justify-content:flex-start"><button type="button" class="linkb" id="gcSave">Save or share the picture instead</button></div>
+    ${sheetBtns('Send')}`, async () => {
+    const to = g('#mTo'); if (!G.validEmail(to)) return ferr('Please enter their email address.');
+    if (!card) return ferr('The card is still being made. Try again in a moment.');
+    const text = g('#mNote').slice(0, 2000), btn = $('#fSave');
+    btn.disabled = true; btn.textContent = 'Sending…'; ferr('');
+    try {
+      const token = await mailToken();
+      await G.sendGmail(token, G.buildMessage({ to, subject: G.subjectFor(gf, biz), text, png: card.toDataURL('image/png') }));
+      const now = D.gifts.find(x => x.id === id);
+      if (now) put('gifts', { ...now, email: to, sentAt: today() });
+      if (btn.isConnected) closeSheet();
+      toast(`Sent to ${to}.`);
+    } catch (e) {
+      if (e.status === 401) mail = null;
+      if (!btn.isConnected) return toast('The gift card was not sent.');
+      btn.disabled = false; btn.textContent = 'Send';
+      ferr(e.code === 'auth/popup-closed-by-user' ? 'Not sent. The Google window was closed.' : e.code === 'auth/popup-blocked' ? 'Allow pop-ups for this page, then tap Send again.' : e.code === 'auth/user-mismatch' ? `Choose ${ui.user.email} in the Google window.` : e.message);
+    }
+  });
+  const box = $('#gcPrev');
+  G.drawCard(gf, biz).then(cv => {
+    card = cv; if (!box.isConnected) return;
+    box.innerHTML = '<img alt="Gift card preview" style="margin-bottom:14px">'; box.querySelector('img').src = cv.toDataURL('image/png');
+  }).catch(() => { box.innerHTML = '<p class="empty">The card could not be drawn.</p>' });
+  $('#gcSave').onclick = () => card && card.toBlob(b => sendFile(`Gift card ${String(gf.code).replace(/[^\w -]/g, '')}.png`, b, 'image/png'), 'image/png');
 }
 function useGiftForm(id) {
   const gf = D.gifts.find(x => x.id === id); if (!gf) return;
@@ -721,6 +776,7 @@ const A = {
   sellGift: () => giftForm(null),
   editGift: b => giftForm(D.gifts.find(x => x.id === b.dataset.id)),
   useGift: b => useGiftForm(b.dataset.id),
+  emailGift: b => emailGiftForm(b.dataset.id),
   addSvc: () => $('#svcRows').insertAdjacentHTML('beforeend', svcRow({ name: '', price: '' })),
   rmSvc: b => b.closest('.svc').remove(),
   syncBank: () => syncBank(true),

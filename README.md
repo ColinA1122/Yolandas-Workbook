@@ -8,6 +8,7 @@ Installs on an iPhone (Safari → Share → Add to Home Screen) and on a compute
 
 - `index.html` page shell
 - `app.js` screens, Google sign-in and Firebase sync
+- `giftcard.js` the gift card picture and emailing it through Gmail
 - `books.js` bookkeeping math (totals, Schedule C lines, quarters, CSV)
 - `config.js` Firebase web settings and the book name
 - `firestore.rules` who may open the books (paste into Firebase → Firestore → Rules)
