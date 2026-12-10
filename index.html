@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Yolanda's Workbook</title>
+<meta name="description" content="Bookkeeping for a one-person massage therapy practice: sessions, expenses, mileage and a tax-time summary.">
+<meta name="theme-color" content="#3b2649">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" type="image/svg+xml" href="icon.svg">
+<link rel="icon" type="image/png" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-180.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Workbook">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Lexend:wght@400;500;600&family=Nunito+Sans:opsz,wght@6..12,400;6..12,600;6..12,700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="bar">
+  <div class="wrap barrow">
+    <div class="brand"><img src="icon.svg" alt="" width="34" height="34"><div><b id="bizName">Yolanda's Workbook</b><span id="sync" class="sync">Connecting…</span></div></div>
+    <label class="yr"><span>Year</span><select id="yearSel" aria-label="Year"></select></label>
+  </div>
+  <nav class="tabs wrap" id="tabs" aria-label="Sections">
+    <a href="#home" data-nav="home">Home</a><a href="#income" data-nav="income">Sessions &amp; clients</a><a href="#expense" data-nav="expense">Expenses</a><a href="#trip" data-nav="trip">Mileage</a><a href="#tax" data-nav="tax">Taxes</a><a href="#settings" data-nav="settings">Settings</a>
+  </nav>
+</header>
+
+<main class="wrap main" id="view"><p class="empty">Opening your books…</p></main>
+
+<nav class="bnav" id="bnav" aria-label="Sections">
+  <a href="#home" data-nav="home"><svg viewBox="0 0 24 24"><path d="M4 11l8-7 8 7v9h-5v-6H9v6H4z"/></svg>Home</a>
+  <a href="#income" data-nav="income"><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21c1-4 4.5-6 8-6s7 2 8 6"/></svg>Sessions</a>
+  <button class="fab" data-a="addMenu" aria-label="Add something"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
+  <a href="#expense" data-nav="expense"><svg viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h5"/></svg>Expenses</a>
+  <a href="#more" data-nav="more"><svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg>More</a>
+</nav>
+
+<div class="gate" id="gate"><div class="gbox">
+  <img src="icon.svg" alt="" width="96" height="96">
+  <h1>Yolanda's Workbook</h1>
+  <p id="gateMsg">Sign in with your Google account to open your books. They stay in sync on your phone and computer.</p>
+  <button class="btn big" id="signin">Sign in with Google</button>
+  <button class="btn ghost" id="signout2" hidden>Use a different account</button>
+</div></div>
+
+<div class="modal" id="modal" hidden><form class="sheet" id="form" novalidate></form></div>
+<div class="toast" id="toast" role="status" hidden><span id="toastTxt"></span><button id="toastBtn" type="button">Undo</button></div>
+<script type="module" src="app.js"></script>
+</body>
+</html>
