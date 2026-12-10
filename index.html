@@ -19,15 +19,23 @@
 <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-<header class="bar">
-  <div class="wrap barrow">
-    <div class="brand"><img src="icon.svg" alt="" width="34" height="34"><div><b id="bizName">Yolanda's Workbook</b><span id="sync" class="sync">Connecting…</span></div></div>
-    <label class="yr"><span>Year</span><select id="yearSel" aria-label="Year"></select></label>
-  </div>
-  <nav class="tabs wrap" id="tabs" aria-label="Sections">
-    <a href="#home" data-nav="home">Home</a><a href="#income" data-nav="income">Sessions &amp; clients</a><a href="#expense" data-nav="expense">Expenses</a><a href="#bank" data-nav="bank">Bank <span class="badge" data-badge="bank" hidden></span></a><a href="#trip" data-nav="trip">Mileage</a><a href="#tax" data-nav="tax">Taxes</a><a href="#reports" data-nav="reports">Reports</a><a href="#gifts" data-nav="gifts">Gift certificates</a><a href="#settings" data-nav="settings">Settings</a>
+<header class="side">
+  <div class="brand"><img src="icon.svg" alt="" width="38" height="38"><div><b id="bizName">Yolanda's Workbook</b><span id="sync" class="sync">Connecting…</span></div></div>
+  <button class="create" data-a="addMenu"><span aria-hidden="true">+</span> Create New</button>
+  <nav class="tabs" id="tabs" aria-label="Sections">
+    <a href="#home" data-nav="home"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h7v9H4zM13 4h7v5h-7zM13 11h7v9h-7zM4 15h7v5H4z"/></svg>Dashboard</a>
+    <a href="#income" data-nav="income"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c1-4 4.5-6 8-6s7 2 8 6"/></svg>Sessions &amp; clients</a>
+    <a href="#expense" data-nav="expense"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h12v18l-3-2-3 2-3-2-3 2z"/><path d="M9 8h6M9 12h6"/></svg>Expenses</a>
+    <a href="#bank" data-nav="bank"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9l9-5 9 5zM5 10v7M10 10v7M14 10v7M19 10v7M3 20h18"/></svg>Bank <span class="badge" data-badge="bank" hidden></span></a>
+    <a href="#trip" data-nav="trip"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 16v3M19 16v3M3 16h18v-4l-2-6H5l-2 6zM7 13h.1M17 13h.1"/></svg>Mileage</a>
+    <a href="#tax" data-nav="tax"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19L19 5"/><circle cx="7" cy="7" r="2.5"/><circle cx="17" cy="17" r="2.5"/></svg>Taxes</a>
+    <a href="#reports" data-nav="reports"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h16M7 20v-8M12 20V5M17 20v-11"/></svg>Reports</a>
+    <a href="#gifts" data-nav="gifts"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10h16v10H4zM3 7h18v3H3zM12 7v13M12 7C9 2 5 5 8 7M12 7c3-5 7-2 4 0"/></svg>Gift certificates</a>
+    <a href="#settings" data-nav="settings"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2"/></svg>Settings</a>
   </nav>
 </header>
+
+<div class="top"><label class="yr"><span>Year</span><select id="yearSel" aria-label="Year"></select></label></div>
 
 <main class="wrap main" id="view"><p class="empty">Opening your books…</p></main>
 
