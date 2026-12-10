@@ -692,17 +692,14 @@ async function mailToken() {
   mail = { token, until: Date.now() + 50 * 60e3 };
   return token;
 }
-const bizName = () => D.settings.biz || "Yolanda's Workbook";
 function emailGiftForm(id) {
   const gf = D.gifts.find(x => x.id === id); if (!gf) return;
-  const biz = bizName();
   let card = null;
   openSheet(`<h3>Email this gift card</h3>
     <div class="receipt" id="gcPrev"><p class="empty">Making the card…</p></div>
     ${field('mTo', 'Send to', `<input id="mTo" type="email" inputmode="email" autocomplete="off" value="${esc(gf.email)}" placeholder="name@example.com">`)}
-    ${field('mNote', 'Message', `<textarea id="mNote" rows="5">${esc(G.noteFor(gf, biz))}</textarea>`)}
+    ${field('mNote', 'Message', `<textarea id="mNote" rows="5">${esc(G.noteFor(gf))}</textarea>`)}
     <p class="hint">It goes from ${esc(ui.user.email)}. The first time, Google asks you to allow this app to send email.</p>
-    ${D.settings.biz ? '' : '<p class="hint">Tip: add your business name in Settings so it shows on the card.</p>'}
     <div class="fbtn" style="justify-content:flex-start"><button type="button" class="linkb" id="gcSave">Save or share the picture instead</button></div>
     ${sheetBtns('Send')}`, async () => {
     const to = g('#mTo'); if (!G.validEmail(to)) return ferr('Please enter their email address.');
@@ -711,7 +708,7 @@ function emailGiftForm(id) {
     btn.disabled = true; btn.textContent = 'Sending…'; ferr('');
     try {
       const token = await mailToken();
-      await G.sendGmail(token, G.buildMessage({ to, subject: G.subjectFor(gf, biz), text, png: card.toDataURL('image/png') }));
+      await G.sendGmail(token, G.buildMessage({ from: ui.user.email, to, subject: G.subjectFor(gf), text, png: card.toDataURL('image/png') }));
       const now = D.gifts.find(x => x.id === id);
       if (now) put('gifts', { ...now, email: to, sentAt: today() });
       if (btn.isConnected) closeSheet();
@@ -724,7 +721,7 @@ function emailGiftForm(id) {
     }
   });
   const box = $('#gcPrev');
-  G.drawCard(gf, biz).then(cv => {
+  G.drawCard(gf, D.settings.biz).then(cv => {
     card = cv; if (!box.isConnected) return;
     box.innerHTML = '<img alt="Gift card preview" style="margin-bottom:14px">'; box.querySelector('img').src = cv.toDataURL('image/png');
   }).catch(() => { box.innerHTML = '<p class="empty">The card could not be drawn.</p>' });
