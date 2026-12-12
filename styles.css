@@ -198,3 +198,10 @@ table.rep tr.grp td:first-child{font-weight:700}table.rep tr.sum td{font-weight:
   body{display:block;background:#fff;color:#000;font-size:12pt}.main{padding:0}.wrap{max-width:none;padding:0}
   .report .scroll{overflow:visible;border:0;box-shadow:none}h2,.lead{display:none}
 }
+
+/* receipt scanner */
+.btn svg{width:18px;height:18px;vertical-align:-3px;margin-right:6px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.phead .acts2{display:flex;flex-wrap:wrap;gap:8px}
+.note.scan{margin:0 0 14px}
+.ck.match{align-items:flex-start;background:var(--soft);border-radius:10px;padding:10px 12px;margin-bottom:14px;line-height:1.4}.ck.match input{margin-top:2px}
+.card .hint{margin-top:2px}

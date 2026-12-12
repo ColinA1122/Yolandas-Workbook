@@ -6,6 +6,7 @@ import { firebaseConfig, BOOK } from './config.js';
 import * as B from './books.js';
 import * as K from './bank.js';
 import * as G from './giftcard.js';
+import * as RC from './receipt.js';
 
 // ---------- helpers ----------
 const $ = s => document.querySelector(s);
@@ -261,7 +262,7 @@ function home() {
   const todo = todoItems();
   const cats = B.spendingByCat(D, `${y}-01-01`, `${y}-12-31`).slice(0, 6), cmax = Math.max(1, ...cats.map(c => c.amt));
   const unpaid = D.income.filter(x => !B.isPaid(x)), owed = unpaid.reduce((s, x) => s + (+x.amount || 0), 0);
-  return `${head('Dashboard', '<div class="hero"><button class="btn cta" data-new="income">+ Record a session</button><button class="btn ghost" data-new="expense">+ Add an expense</button><button class="btn ghost" data-new="trip">+ Log a trip</button></div>')}
+  return `${head('Dashboard', '<div class="hero"><button class="btn cta" data-new="income">+ Record a session</button><button class="btn ghost" data-a="scan"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg> Scan a receipt</button><button class="btn ghost" data-new="expense">+ Add an expense</button><button class="btn ghost" data-new="trip">+ Log a trip</button></div>')}
   <section class="tot">
     <div class="t big"><div class="k">Total profit in ${y}</div><div class="v">${money(t.profit)}</div><div class="s">${t.profit > 0 && pct ? `Set aside about ${money(t.profit * pct / 100)} for taxes (${pct}%)` : 'After expenses and mileage'}</div></div>
     <a class="t owe" href="#income"><div class="k">Outstanding</div><div class="v">${money(owed)}</div><div class="s">${unpaid.length ? `${plural(unpaid.length, 'session')} not paid yet` : 'Everyone has paid'}</div></a>
@@ -341,7 +342,7 @@ function expenseV() {
   const l = B.inYear(D.expense, ui.year).filter(x => match(x, ['vendor', 'note', 'method']) && (!ui.cat || x.cat === ui.cat) && (ui.flt !== 'noreceipt' || !x.receipt)).sort(B.byDate).reverse();
   const by = B.spendingByCat(D, `${ui.year}-01-01`, `${ui.year}-12-31`);
   const sel = `<select id="catF" aria-label="Category"><option value="">All categories</option>${B.CATS.map(c => `<option value="${c[0]}"${ui.cat === c[0] ? ' selected' : ''}>${esc(c[1])}</option>`).join('')}</select><label class="ck"><input type="checkbox" id="nrF"${ui.flt === 'noreceipt' ? ' checked' : ''}> Missing receipt only</label>`;
-  return `${head('Expenses', '<button class="btn cta" data-new="expense">+ Add an expense</button>')}<p class="lead">What you spent on the business in ${ui.year}, sorted into the categories your tax return uses.</p>${sg}
+  return `${head('Expenses', `<div class="acts2"><button class="btn cta" data-a="scan"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg> Scan a receipt</button><button class="btn ghost" data-new="expense">+ Add an expense</button></div>`)}<p class="lead">What you spent on the business in ${ui.year}, sorted into the categories your tax return uses.</p>${sg}
   <div class="chips">${by.map(c => `<button class="chip" data-a="catChip" data-c="${c.cat}">${esc(B.catShort(c.cat))}<b>${money(c.amt)}</b></button>`).join('')}</div>
   ${search('Search store, vendor, notes', sel)}
   ${l.length ? `<div class="scroll"><table class="stack"><thead><tr><th>Date</th><th>Paid to</th><th>Category</th><th>Receipt</th><th class="num">Amount</th><th></th></tr></thead><tbody>
@@ -570,10 +571,11 @@ function openForm(kind, item, preset = {}) {
       field('fMiles', 'Miles (round trip)', `<input id="fMiles" type="number" inputmode="decimal" min="0" step="0.1" value="${x.miles ?? ''}">`) +
       field('fNote', 'Note (optional)', `<input id="fNote" value="${esc(x.note)}">`);
   }
+  if (kind === 'expense' && x.scan) body = scanNotice(x.scan) + body;
   const title = { income: isNew ? 'Record a session' : 'Edit session', expense: isNew ? 'Add an expense' : 'Edit expense', trip: isNew ? 'Log a business trip' : 'Edit trip' }[kind];
   openSheet(`<h3>${title}</h3>${body}${sheetBtns()}`, () => {
     const date = g('#fDate'); if (!validDate(date)) return ferr('Please choose a date.');
-    let it;
+    let it, bankT = null;
     if (kind === 'income') {
       if (g('#fAmt') === '' || !(gn('#fAmt') >= 0)) return ferr('Please enter the price.');
       const later = g('#fPaid') === 'later';
@@ -581,15 +583,18 @@ function openForm(kind, item, preset = {}) {
       if (later) { it.paid = false; it.svcDate = date } else if (x.svcDate && x.paid !== false) it.svcDate = x.svcDate;
       if (x.giftId) it.giftId = x.giftId;
     }
-    else if (kind === 'expense') { if (!(gn('#fAmt') > 0)) return ferr('Please enter the amount.'); it = { vendor: g('#fVendor'), cat: g('#fCat'), amount: gn('#fAmt'), method: g('#fMethod'), receipt: $('#fRec').checked, photo: !!(x.photo || pendingPhoto), note: g('#fNote'), billId: x.billId, bankId: x.bankId } }
+    else if (kind === 'expense') { if (!(gn('#fAmt') > 0)) return ferr('Please enter the amount.'); bankT = scanBank(x, gn('#fAmt')); it = { vendor: g('#fVendor'), cat: g('#fCat'), amount: gn('#fAmt'), method: g('#fMethod'), receipt: $('#fRec').checked, photo: !!(x.photo || pendingPhoto), note: g('#fNote'), billId: x.billId, bankId: x.bankId || (bankT && bankT.id) } }
     else { if (!(gn('#fMiles') > 0)) return ferr('Please enter the miles driven.'); it = { purpose: g('#fPurpose'), miles: gn('#fMiles'), note: g('#fNote') } }
     const full = B.clean(kind, { ...it, date, id: (item && item.id) || newId(), ts: (item && item.ts) || Date.now() });
     if (kind === 'expense' && pendingPhoto) setDoc(ref('receipts', full.id), { img: pendingPhoto, ts: Date.now() }).catch(saveErr);
     closeSheet(); if (B.yearOf(date) !== ui.year && B.isPaid(full)) ui.year = B.yearOf(date);
-    put(kind, full); toast(isNew ? 'Saved.' : 'Changes saved.');
+    put(kind, full); toast(bankT ? 'Saved and matched to your bank charge.' : isNew ? 'Saved.' : 'Changes saved.');
+    // the bank charge it matches is now taken care of, so it leaves the bank review list
+    if (bankT) { const t = D.bank.find(b => b.id === bankT.id); if (t && t.status === 'review') { put('bank', { ...t, status: 'match', link: full.id }, true); learn(t, full.cat); render() } }
   });
   focusFirst(kind === 'income' ? '#fClient' : kind === 'expense' ? '#fVendor' : '#fPurpose');
   if (kind === 'income') $('#fService').onchange = () => { if (!$('#fAmt').value) { const sv = (D.settings.services || []).find(s => s.name === $('#fService').value); const last = sv || [...D.income].sort(B.byDate).reverse().find(i => i.service === $('#fService').value); if (last && (last.price ?? last.amount) !== '') $('#fAmt').value = last.price ?? last.amount } };
+  if (kind === 'expense' && x.scan) $('#fAmt').addEventListener('input', syncBankBox);
   if (kind === 'expense') {
     $('#fVendor').onchange = () => { const last = [...D.expense].sort(B.byDate).reverse().find(i => i.vendor === $('#fVendor').value); if (last && isNew) $('#fCat').value = last.cat };
     $('#fPhoto').onchange = async e => {
@@ -599,6 +604,65 @@ function openForm(kind, item, preset = {}) {
       finally { if ($('#fSave')) $('#fSave').disabled = false }
     };
   }
+}
+
+// ----- scan a receipt -----
+let dup = null, scanRun = 0;
+const scanBank = (x, amt) => { const t = x.scan && x.scan.bank, cb = $('#fBank'); return t && cb && cb.checked && B.r2(-t.amount) === B.r2(amt) ? t : null };
+// the bank box only applies while the amount is the one the bank charged
+function syncBankBox() {
+  const cb = $('#fBank'), t = scanCtx && scanCtx.bank; if (!cb || !t) return;
+  const same = B.r2(-t.amount) === B.r2(parseFloat($('#fAmt').value)); cb.disabled = !same; if (!same) cb.checked = false; else if (!cb.dataset.off) cb.checked = true;
+  cb.onchange = () => { cb.dataset.off = cb.checked ? '' : '1' };
+}
+let scanCtx = null;
+function scanNotice(sc) {
+  scanCtx = sc;
+  if (sc.failed) return '<div class="note scan">I couldn’t read this receipt, so please fill it in yourself. The photo is attached.</div>';
+  return `<div class="note scan"><b>Here’s what I read from your receipt.</b> Please check it, then save.${sc.noDate ? ' I couldn’t find the date, so check that too.' : ''}${sc.low ? ' I wasn’t sure about the total.' : ''}${sc.why ? '<br>' + esc(sc.why) : ''}</div>` +
+    (sc.bank ? `<label class="ck match"><input type="checkbox" id="fBank" checked><span>This is the same as the bank charge <b>${esc(K.niceName(sc.bank.desc))} −${money(-sc.bank.amount)}</b> on ${fdate(sc.bank.date)}. I’ll connect them so it isn’t counted twice.</span></label>` : '') +
+    (sc.alt && sc.alt.length ? `<div class="fr"><label>Other amounts on the receipt</label><div class="chips">${sc.alt.map(a => `<button type="button" class="chip big" data-a="pickAmt" data-v="${a}">${money(a)}</button>`).join('')}</div></div>` : '');
+}
+function scanReceipt() {
+  const inp = document.createElement('input'); inp.type = 'file'; inp.accept = 'image/*';
+  inp.onchange = () => { if (inp.files[0]) scanFile(inp.files[0]) };
+  inp.click();
+}
+async function scanFile(file) {
+  const run = ++scanRun, live = () => run === scanRun && !$('#modal').hidden && $('#scanSt');
+  openSheet(`<h3>Reading your receipt</h3><div class="receipt" id="scanImg"></div><p class="hint" id="scanSt">Getting the photo ready…</p><div class="fbtn"><button type="button" class="btn ghost" data-a="close">Cancel</button></div>`);
+  pendingPhoto = null;
+  const say = t => { const e = live(); if (e) e.textContent = t };
+  let photo; try { photo = await shrink(file) } catch (e) { return say(e.message) }
+  if (!live()) return;
+  $('#scanImg').innerHTML = '<img alt="Receipt photo" style="margin-bottom:12px">'; $('#scanImg img').src = photo;
+  say('Reading your receipt. The first time can take a minute or two while the reader downloads; after that it is quick.');
+  let items = null;
+  try { items = await RC.readPhoto(await (await fetch(photo)).blob()) } catch (e) { }
+  if (!live()) return;
+  if (!items || !items.length) return scanForm({ failed: true }, photo, null);
+  const r = RC.parseReceipt(items), hit = RC.crossCheck(r, D);
+  if (hit && hit.expense) return dupSheet(hit.expense, photo, r);
+  scanForm(r, photo, hit);
+}
+function dupSheet(ex, photo, r) {
+  dup = { ex, photo, r };
+  openSheet(`<h3>You already have this one</h3>
+    <div class="card"><b>${esc(ex.vendor)}</b> · ${money(ex.amount)}<div class="hint">${fdateY(ex.date)} · ${esc(B.catName(ex.cat))}${ex.bankId ? ' · from your bank' : ''}${ex.photo ? ' · already has a photo' : ''}</div></div>
+    <p>This receipt matches an expense that’s already in your books, so I won’t add it twice.</p>
+    <div class="pick"><button type="button" class="bigb" data-a="dupAttach">${ex.photo ? 'Replace its photo with this one' : 'Add this photo to it'}</button><button type="button" class="bigb alt" data-a="dupNew">It’s a different purchase</button></div>
+    <div class="fbtn"><button type="button" class="btn ghost" data-a="close">Cancel</button></div>`);
+}
+function scanForm(r, photo, hit) {
+  pendingPhoto = photo;
+  if (r.failed) openForm('expense', null, { photo: true, scan: r });
+  else {
+    const bank = hit && hit.bank, amount = hit ? hit.amount : r.total, vendor = r.vendor || (bank ? K.niceName(bank.desc) : '');
+    const s = vendor ? K.suggest({ desc: vendor, amount: -amount, date: r.date || today(), noMatch: true }, D) : {};
+    openForm('expense', null, { photo: true, vendor, date: r.date || (bank && bank.date) || today(), amount: amount || '', cat: s.cat || 'other', method: r.method || '',
+      scan: { bank, alt: (r.alt || []).filter(a => a !== amount), low: r.low && !hit, noDate: !r.date, why: s.action === 'personal' ? s.why : '' } });
+  }
+  const p = $('#phPrev'); if (p) { p.innerHTML = '<img alt="Receipt photo">'; p.querySelector('img').src = photo }
 }
 
 function markPaidForm(id) {
@@ -748,7 +812,11 @@ function useGiftForm(id) {
 // ---------- actions ----------
 const A = {
   close: closeSheet,
-  addMenu: () => openSheet(`<h3>What would you like to add?</h3><div class="pick"><button type="button" class="bigb" data-new="income">Record a session</button><button type="button" class="bigb alt" data-new="expense">Add an expense</button><button type="button" class="bigb alt" data-new="trip">Log a business trip</button><button type="button" class="bigb alt" data-a="sellGift">Sell a gift certificate or package</button></div><div class="fbtn"><button type="button" class="btn ghost" data-a="close">Cancel</button></div>`),
+  addMenu: () => openSheet(`<h3>What would you like to add?</h3><div class="pick"><button type="button" class="bigb" data-new="income">Record a session</button><button type="button" class="bigb alt" data-a="scan">Scan a receipt</button><button type="button" class="bigb alt" data-new="expense">Add an expense</button><button type="button" class="bigb alt" data-new="trip">Log a business trip</button><button type="button" class="bigb alt" data-a="sellGift">Sell a gift certificate or package</button></div><div class="fbtn"><button type="button" class="btn ghost" data-a="close">Cancel</button></div>`),
+  scan: scanReceipt,
+  pickAmt: b => { $('#fAmt').value = b.dataset.v; syncBankBox() },
+  dupAttach: () => { if (!dup) return; const { ex, photo } = dup; setDoc(ref('receipts', ex.id), { img: photo, ts: Date.now() }).catch(saveErr); closeSheet(); put('expense', { ...ex, photo: true, receipt: true }); toast(`Photo added to ${ex.vendor || 'that expense'}.`) },
+  dupNew: () => { if (dup) scanForm(dup.r, dup.photo, RC.crossCheck(dup.r, { expense: [], bank: D.bank })) },
   incMode: b => { ui.incMode = b.dataset.m; ui.q = ''; render() },
   expMode: b => { ui.expMode = b.dataset.m; ui.q = ''; render() },
   bankTab: b => { ui.bankTab = b.dataset.m; render() },
