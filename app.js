@@ -7,6 +7,7 @@ import * as B from './books.js';
 import * as K from './bank.js';
 import * as G from './giftcard.js';
 import * as RC from './receipt.js';
+import * as DR from './drive.js';
 
 // ---------- helpers ----------
 const $ = s => document.querySelector(s);
@@ -63,12 +64,13 @@ function start(user) {
   unsubs.push(onSnapshot(bookRef(), { includeMetadataChanges: true }, s => {
     meta.book = s.metadata; if (s.exists()) D.settings = { ...D.settings, ...s.data() }; ui.loaded.add('book'); changed();
   }, fail));
+  driveInit();
   unsubs.push(onSnapshot(privRef(), s => { bankPriv = s.exists() ? s.data() : null; changed() }, () => { }));
   for (const k of KINDS) unsubs.push(onSnapshot(collection(fdb, 'books', BOOK, k), { includeMetadataChanges: true }, s => {
     meta[k] = s.metadata; D[k] = s.docs.map(d => ({ ...d.data(), id: d.id })); ui.loaded.add(k); changed();
   }, fail));
 }
-function stop() { for (const u of unsubs) u(); unsubs = []; for (const k in meta) delete meta[k]; KINDS.forEach(k => D[k] = []); ui.loaded.clear(); afterLoadDone = false; bankPriv = null }
+function stop() { driveHalt();  for (const u of unsubs) u(); unsubs = []; for (const k in meta) delete meta[k]; KINDS.forEach(k => D[k] = []); ui.loaded.clear(); afterLoadDone = false; bankPriv = null }
 // runs whenever data arrives
 function changed() {
   render();
@@ -262,7 +264,7 @@ function home() {
   const todo = todoItems();
   const cats = B.spendingByCat(D, `${y}-01-01`, `${y}-12-31`).slice(0, 6), cmax = Math.max(1, ...cats.map(c => c.amt));
   const unpaid = D.income.filter(x => !B.isPaid(x)), owed = unpaid.reduce((s, x) => s + (+x.amount || 0), 0);
-  return `${head('Dashboard', '<div class="hero"><button class="btn cta" data-new="income">+ Record a session</button><button class="btn ghost" data-a="scan"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg> Scan a receipt</button><button class="btn ghost" data-new="expense">+ Add an expense</button><button class="btn ghost" data-new="trip">+ Log a trip</button></div>')}
+  return `${head('Dashboard', '<div class="hero"><button class="btn cta" data-new="income">+ Record a session</button><button class="btn ghost" data-a="startTrip"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 16V11l2-5h10l2 5v5M3 16h18M7 19v-3M17 19v-3"/><circle cx="8" cy="13" r=".6"/><circle cx="16" cy="13" r=".6"/></svg> Start a drive</button><button class="btn ghost" data-a="scan"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg> Scan a receipt</button><button class="btn ghost" data-new="expense">+ Add an expense</button><button class="btn ghost" data-new="trip">+ Log a trip</button></div>')}
   <section class="tot">
     <div class="t big"><div class="k">Total profit in ${y}</div><div class="v">${money(t.profit)}</div><div class="s">${t.profit > 0 && pct ? `Set aside about ${money(t.profit * pct / 100)} for taxes (${pct}%)` : 'After expenses and mileage'}</div></div>
     <a class="t owe" href="#income"><div class="k">Outstanding</div><div class="v">${money(owed)}</div><div class="s">${unpaid.length ? `${plural(unpaid.length, 'session')} not paid yet` : 'Everyone has paid'}</div></a>
@@ -401,7 +403,7 @@ function bankCard(t, s) {
 function tripV() {
   const r = B.rate(D.settings, ui.year), l = B.inYear(D.trip, ui.year).filter(x => match(x, ['purpose', 'note'])).sort(B.byDate).reverse(), mi = l.reduce((a, x) => a + (+x.miles || 0), 0);
   const fav = B.frequentTrips(D);
-  return `${head('Mileage', '<button class="btn cta" data-new="trip">+ Log a business trip</button>')}<p class="lead">Business driving in ${ui.year}: trips to clients' homes, events, supply runs and classes. Deducted at ${(r * 100).toFixed(1)}¢ a mile, the IRS standard rate (you can change it in Settings).</p>
+  return `${head('Mileage', `<div class="acts2"><button class="btn cta" data-a="startTrip"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 16V11l2-5h10l2 5v5M3 16h18M7 19v-3M17 19v-3"/><circle cx="8" cy="13" r=".6"/><circle cx="16" cy="13" r=".6"/></svg> Start a drive</button><button class="btn ghost" data-new="trip">+ Log a trip by hand</button></div>`)}${waitingTrips()}<p class="lead">Business driving in ${ui.year}: trips to clients' homes, events, supply runs and classes. Deducted at ${(r * 100).toFixed(1)}¢ a mile, the IRS standard rate (you can change it in Settings).</p>
   ${fav.length ? `<h3>Log a usual trip for today</h3><div class="chips">${fav.map((f, i) => `<button class="chip big" data-a="quickTrip" data-i="${i}">${esc(f.purpose)}<b>${f.miles} mi</b></button>`).join('')}</div>` : ''}
   ${search('Search trips')}
   ${l.length ? `<div class="scroll"><table class="stack"><thead><tr><th>Date</th><th>Where and why</th><th class="num">Miles</th><th class="num">Deduction</th><th></th></tr></thead><tbody>
@@ -665,6 +667,92 @@ function scanForm(r, photo, hit) {
   const p = $('#phPrev'); if (p) { p.innerHTML = '<img alt="Receipt photo">'; p.querySelector('img').src = photo }
 }
 
+// ----- drives: tap Start, drive, tap End, say whether it was business -----
+const LS_ACTIVE = 'wb_drive_active', LS_WAIT = 'wb_drive_wait';
+const lsGet = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d } catch (e) { return d } };
+const lsSet = (k, v) => { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, JSON.stringify(v)) } catch (e) { } };
+let drive = null, watchId = null, wakeLock = null, curTrip = null;
+const pendingTrips = () => lsGet(LS_WAIT, []);
+function waitingTrips() {
+  const w = pendingTrips(); if (!w.length) return '';
+  return `<div class="note scan"><b>${w.length === 1 ? 'A drive is' : plural(w.length, 'drive') + ' are'} waiting for you.</b> Was it for work?${w.map(t => `<div class="wait"><span>${fdate(t.date)} · <b>${t.miles} miles</b></span><button class="btn ghost" data-a="tripReview" data-id="${esc(t.id)}">Decide</button></div>`).join('')}</div>`;
+}
+function driveBar() {
+  let b = $('#tripbar');
+  if (!drive) { if (b) b.remove(); return }
+  if (!b) { b = document.createElement('div'); b.id = 'tripbar'; b.className = 'tripbar'; b.setAttribute('role', 'status'); document.body.appendChild(b) }
+  const live = watchId != null;
+  b.innerHTML = `<span class="dot${live ? '' : ' off'}"></span><div><b>${DR.driveMiles(drive).toFixed(1)} miles</b><div class="hint">${live ? 'Driving. Keep this screen on.' : 'Paused. Tap to start counting again.'}</div></div>${live ? '' : '<button class="btn ghost" data-a="resumeTrip">Resume</button>'}<button class="btn cta" data-a="endTrip">End drive</button>`;
+}
+function driveSaveState() { lsSet(LS_ACTIVE, drive) }
+async function holdScreen() { try { if ('wakeLock' in navigator && !wakeLock) { wakeLock = await navigator.wakeLock.request('screen'); wakeLock.addEventListener('release', () => { wakeLock = null }) } } catch (e) { } }
+function driveWatch() {
+  if (watchId != null || !drive) return;
+  watchId = navigator.geolocation.watchPosition(pos => {
+    if (!drive) return;
+    DR.addFix(drive, { lat: pos.coords.latitude, lon: pos.coords.longitude, acc: pos.coords.accuracy, t: pos.timestamp || Date.now() });
+    driveSaveState(); driveBar();
+  }, err => {
+    if (err && err.code === 1) { driveUnwatch(); driveBar(); toast('I need your location to count miles. In your phone’s Settings, allow location for this app.') }
+  }, { enableHighAccuracy: true, maximumAge: 5000, timeout: 30000 });
+  holdScreen();
+}
+function driveUnwatch() { if (watchId != null) { navigator.geolocation.clearWatch(watchId); watchId = null } if (wakeLock) { wakeLock.release().catch(() => { }); wakeLock = null } }
+function driveHalt() { driveUnwatch(); drive = null; const b = $('#tripbar'); if (b) b.remove() }
+function driveInit() {
+  const d = lsGet(LS_ACTIVE, null);
+  if (d && d.t0 && typeof d.m === 'number' && !drive) { drive = d; d.gaps = (d.gaps || 0) + 1; if (navigator.geolocation) driveWatch(); driveBar() }
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState !== 'visible' || !drive) return;
+  driveUnwatch(); driveWatch(); driveBar();   // phones stop the GPS when the screen turns off: start it again
+});
+function driveStart() {
+  if (!navigator.geolocation) return toast('This phone’s browser can’t share its location.');
+  if (drive) { toast('A drive is already being counted.'); return driveBar() }
+  closeSheet();
+  navigator.geolocation.getCurrentPosition(pos => {
+    drive = DR.newDrive(); drive.date = today();
+    DR.addFix(drive, { lat: pos.coords.latitude, lon: pos.coords.longitude, acc: pos.coords.accuracy, t: pos.timestamp || Date.now() });
+    if (!drive.last) drive.last = { lat: pos.coords.latitude, lon: pos.coords.longitude, t: pos.timestamp || Date.now() };
+    driveSaveState(); driveWatch(); driveBar(); toast('Counting miles. Keep this screen on while you drive.');
+  }, err => toast(err && err.code === 1 ? 'I need your location to count miles. When your phone asks, tap Allow. (You can also turn it on in Settings.)' : 'I couldn’t find your location. Try again outside or near a window.'), { enableHighAccuracy: true, timeout: 20000, maximumAge: 0 });
+}
+function driveResume() { if (drive) { driveWatch(); driveBar() } }
+function driveEnd() {
+  if (!drive) return;
+  const t = { id: newId(), date: drive.date || today(), miles: DR.driveMiles(drive), gaps: drive.gaps || 0 };
+  driveHalt(); lsSet(LS_ACTIVE, null);
+  driveSheet(t, true);
+}
+function driveSheet(t, fresh) {
+  curTrip = { ...t, fresh: !!fresh };
+  openSheet(`<h3>${fresh ? 'Drive finished' : 'Was this drive for work?'}</h3>
+    <div class="hint">${fdate(t.date)}</div>
+    ${t.miles < 0.1 ? '<div class="note scan">That was under a tenth of a mile. You can type the miles if that’s not right.</div>' : ''}
+    ${t.gaps ? '<div class="note scan">The screen was off for part of this drive, so the miles may be too low. Please check the number.</div>' : ''}
+    <div class="two">${field('tMiles', 'Miles driven', `<input id="tMiles" type="number" inputmode="decimal" min="0" step="0.1" value="${t.miles}">`)}</div>
+    ${field('tWhy', 'Where did you go, and why? (for work drives)', `<input id="tWhy" list="lPur2" autocomplete="off" placeholder="e.g. Home visit – Smith, Oak St"><datalist id="lPur2">${opt(uniq(D.trip.map(i => i.purpose)).slice(-30), '')}</datalist>`)}
+    <div class="pick"><button type="button" class="bigb" data-a="tripBiz">Yes, it was for work</button><button type="button" class="bigb alt" data-a="tripPers">No, it was personal</button>${fresh ? '<button type="button" class="bigb alt" data-a="tripLater">I’ll decide later</button>' : ''}</div>
+    <div class="err" id="fErr" role="alert"></div>
+    <div class="fbtn"><button type="button" class="btn ghost" data-a="close">${fresh ? 'Cancel' : 'Close'}</button></div>`);
+}
+function driveSave(how) {
+  const t = curTrip; if (!t) return;
+  const miles = Math.round(parseFloat($('#tMiles').value) * 10) / 10, why = ($('#tWhy').value || '').trim();
+  const wait = pendingTrips().filter(p => p.id !== t.id);
+  if (how === 'biz') {
+    if (!(miles > 0)) return ferr('Please enter the miles.');
+    if (!why) return ferr('Please say where you went and why. The IRS wants it written down.');
+    const x = B.clean('trip', { id: newId(), date: t.date, purpose: why, miles, note: 'Counted by the phone’s GPS' });
+    lsSet(LS_WAIT, wait); curTrip = null; closeSheet(); put('trip', x); toast(`Saved ${miles} business miles.`, () => remove('trip', x.id));
+  } else if (how === 'personal') {
+    lsSet(LS_WAIT, wait); curTrip = null; closeSheet(); render(); toast('Okay, that one won’t be counted.');
+  } else {
+    lsSet(LS_WAIT, [...wait, { id: t.id, date: t.date, miles: Number.isFinite(miles) ? miles : t.miles, gaps: t.gaps }]); curTrip = null; closeSheet(); render(); toast('Saved. It’s waiting on the Mileage page.');
+  }
+}
+
 function markPaidForm(id) {
   const x = D.income.find(i => i.id === id); if (!x) return;
   openSheet(`<h3>Mark as paid</h3><p class="hint" style="margin-top:0">${esc(x.client || 'Client')} · ${esc(x.service)} on ${fdateY(x.svcDate || x.date)}</p>
@@ -812,8 +900,11 @@ function useGiftForm(id) {
 // ---------- actions ----------
 const A = {
   close: closeSheet,
-  addMenu: () => openSheet(`<h3>What would you like to add?</h3><div class="pick"><button type="button" class="bigb" data-new="income">Record a session</button><button type="button" class="bigb alt" data-a="scan">Scan a receipt</button><button type="button" class="bigb alt" data-new="expense">Add an expense</button><button type="button" class="bigb alt" data-new="trip">Log a business trip</button><button type="button" class="bigb alt" data-a="sellGift">Sell a gift certificate or package</button></div><div class="fbtn"><button type="button" class="btn ghost" data-a="close">Cancel</button></div>`),
+  addMenu: () => openSheet(`<h3>What would you like to add?</h3><div class="pick"><button type="button" class="bigb" data-new="income">Record a session</button><button type="button" class="bigb alt" data-a="startTrip">Start a drive (counts the miles)</button><button type="button" class="bigb alt" data-a="scan">Scan a receipt</button><button type="button" class="bigb alt" data-new="expense">Add an expense</button><button type="button" class="bigb alt" data-new="trip">Log a business trip</button><button type="button" class="bigb alt" data-a="sellGift">Sell a gift certificate or package</button></div><div class="fbtn"><button type="button" class="btn ghost" data-a="close">Cancel</button></div>`),
   scan: scanReceipt,
+  startTrip: driveStart, endTrip: driveEnd, resumeTrip: driveResume,
+  tripBiz: () => driveSave('biz'), tripPers: () => driveSave('personal'), tripLater: () => driveSave('later'),
+  tripReview: b => { const t = pendingTrips().find(p => p.id === b.dataset.id); if (t) driveSheet(t) },
   pickAmt: b => { $('#fAmt').value = b.dataset.v; syncBankBox() },
   dupAttach: () => { if (!dup) return; const { ex, photo } = dup; setDoc(ref('receipts', ex.id), { img: photo, ts: Date.now() }).catch(saveErr); closeSheet(); put('expense', { ...ex, photo: true, receipt: true }); toast(`Photo added to ${ex.vendor || 'that expense'}.`) },
   dupNew: () => { if (dup) scanForm(dup.r, dup.photo, RC.crossCheck(dup.r, { expense: [], bank: D.bank })) },

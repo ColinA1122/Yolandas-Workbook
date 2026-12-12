@@ -9,6 +9,7 @@ Installs on an iPhone (Safari → Share → Add to Home Screen) and on a compute
 - `index.html` page shell
 - `app.js` screens, Google sign-in and Firebase sync
 - `giftcard.js` the gift card picture and emailing it through Gmail
+- `drive.js` counts miles from the phone GPS between Start and End
 - `receipt.js` reads a receipt photo (PaddleOCR in the browser) and checks it against bank charges and expenses
 - `books.js` bookkeeping math (totals, Schedule C lines, quarters, CSV)
 - `config.js` Firebase web settings and the book name

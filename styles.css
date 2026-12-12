@@ -205,3 +205,11 @@ table.rep tr.grp td:first-child{font-weight:700}table.rep tr.sum td{font-weight:
 .note.scan{margin:0 0 14px}
 .ck.match{align-items:flex-start;background:var(--soft);border-radius:10px;padding:10px 12px;margin-bottom:14px;line-height:1.4}.ck.match input{margin-top:2px}
 .card .hint{margin-top:2px}
+
+/* drives */
+.tripbar{position:fixed;left:12px;right:12px;bottom:calc(88px + env(safe-area-inset-bottom));z-index:30;background:#2a1b35;color:#fff;border-radius:16px;padding:12px 14px;display:flex;gap:12px;align-items:center;box-shadow:0 10px 30px rgba(0,0,0,.35)}
+.tripbar .hint{color:#d9cde4;font-size:13px}.tripbar b{font-size:20px}.tripbar>div{flex:1;min-width:0}
+.tripbar .dot{width:12px;height:12px;border-radius:50%;background:#4ade80;animation:pulse 1.4s infinite}.tripbar .dot.off{background:#f6c453;animation:none}
+@keyframes pulse{50%{opacity:.3}}
+@media(min-width:761px){.tripbar{left:auto;right:20px;bottom:20px;width:380px}}
+.wait{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-top:10px}
