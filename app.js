@@ -8,6 +8,7 @@ import * as K from './bank.js';
 import * as G from './giftcard.js';
 import * as RC from './receipt.js';
 import * as DR from './drive.js';
+import * as XL from './xlsx.js';
 
 // ---------- helpers ----------
 const $ = s => document.querySelector(s);
@@ -124,6 +125,12 @@ async function sendFile(name, text, type) {
   }
   const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = name;
   document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+}
+const XLSX_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+// branded Excel file: plum title band with the lotus, coral accent, banded rows
+async function sendXlsx(name, sheets) {
+  const logo = await XL.logoPng();
+  sendFile(name, XL.buildXlsx({ biz: D.settings.biz || "Yolanda's Workbook", when: fdateY(today()), logo, sheets }), XLSX_TYPE);
 }
 const fileBase = () => (D.settings.biz || "Yolanda's Workbook").replace(/[^\w -]/g, '').trim();
 
@@ -434,7 +441,7 @@ function taxV() {
   </tbody></table></div>
   <div><div class="card"><div class="act"><span>Estimated self-employment tax</span><b class="num">${money(s.se)}</b></div><div class="act"><span>Estimated payments recorded</span><b class="num">${money(pays.reduce((a, p) => a + (+p.amount || 0), 0))}</b></div>
     <p class="hint">Self-employment tax is about 15.3% of 92.35% of profit. Income tax comes on top and depends on your whole return.</p></div>
-    <div class="tools" style="margin-top:16px"><button class="btn" data-a="dlEntries">Export all ${y} entries</button><button class="btn ghost" data-a="dlSummary">Export this summary</button></div>
+    <div class="tools" style="margin-top:16px"><button class="btn" data-a="dlEntries">Export all ${y} entries</button><button class="btn ghost" data-a="dlSummary">Export this summary</button></div><p class="hint">Excel files with your colors and logo. <button class="linkb" data-a="dlEntriesCsv">Plain CSV of all entries</button> · <button class="linkb" data-a="dlSummaryCsv">Plain CSV of the summary</button></p>
     <p class="hint">Exports are spreadsheet (CSV) files that open in Excel, Numbers or Google Sheets. This is an organizer, not tax advice; have a tax professional review the return.</p></div></div>`;
 }
 
@@ -479,8 +486,8 @@ function reportsV() {
   return `<h2>Reports</h2><p class="lead">Ready-made reports, like the ones QuickBooks gives your accountant. Pick one, pick the dates, then print or export it.</p>
   <div class="noprint">${seg('rep', ui.rep, [['pl', 'Profit &amp; loss'], ['month', 'By month'], ['clients', 'By client'], ['stores', 'By store'], ['miles', 'Mileage log'], ['gifts', 'Gift certificates']])}
   ${['month', 'gifts'].includes(ui.rep) ? '' : `<div class="tools"><select id="perSel" aria-label="Dates">${periods.map(([v, l]) => `<option value="${v}"${ui.period === v ? ' selected' : ''}>${l}</option>`).join('')}</select>${ui.period === 'custom' ? `<input type="date" id="pFrom" value="${esc(periodRange()[0])}" aria-label="From"><input type="date" id="pTo" value="${esc(periodRange()[1])}" aria-label="To">` : ''}</div>`}
-  <div class="tools"><button class="btn" data-a="printRep">Print or save as PDF</button><button class="btn ghost" data-a="csvRep">Export to spreadsheet</button></div></div>
-  <section class="report"><h3>${esc(D.settings.biz || "Yolanda's Workbook")} · ${esc(r.title)}</h3><p class="hint">${esc(r.sub)}</p>
+  <div class="tools"><button class="btn" data-a="printRep">Print or save as PDF</button><button class="btn ghost" data-a="xlsRep">Export to Excel</button><button class="linkb" data-a="csvRep">Plain CSV</button></div></div>
+  <section class="report"><div class="printhead"><img src="icon.svg" alt=""><div><b>${esc(D.settings.biz || "Yolanda's Workbook")}</b><span>${esc(r.title)} · ${esc(r.sub)}</span></div></div><h3>${esc(D.settings.biz || "Yolanda's Workbook")} · ${esc(r.title)}</h3><p class="hint">${esc(r.sub)}</p>
   ${r.rows.length ? `<div class="scroll"><table class="rep"><thead><tr>${r.head.map((h, i) => `<th${i && (r.money.includes(i) || typeof r.rows[0][i] === 'number') ? ' class="num"' : ''}>${esc(h)}</th>`).join('')}</tr></thead><tbody>${r.rows.map(row => `<tr class="${row[0] && ui.rep === 'pl' ? 'grp' : ''}${row[0] === 'Total' || row[0] === 'Net profit' || /^Total /.test(row[1]) ? ' sum' : ''}">${row.map(cell).join('')}</tr>`).join('')}</tbody></table></div>` : '<p class="empty">Nothing in this report for these dates.</p>'}
   ${r.note ? `<p class="hint">${esc(r.note)}</p>` : ''}</section>`;
 }
@@ -956,9 +963,12 @@ const A = {
     toast(`Done: ${plural(ids.length, 'transaction')} sorted.`, ids.length ? () => { for (const id of ids) bankUndo(id) } : null);
   },
   printRep: () => window.print(),
+  xlsRep: () => { const r = reportData(); sendXlsx(`${fileBase()} ${r.title} ${r.sub.replace(/[^\w -]/g, '')}.xlsx`.replace(/\s+/g, ' ').slice(0, 120), [XL.reportSheet(r)]) },
   csvRep: () => { const r = reportData(); sendFile(`${fileBase()} ${r.title} ${r.sub.replace(/[^\w -]/g, '')}.csv`.slice(0, 120), B.toCsv([r.head, ...r.rows]), 'text/csv') },
-  dlEntries: () => sendFile(`${fileBase()} ${ui.year} entries.csv`, B.entriesCsv(D, ui.year), 'text/csv'),
-  dlSummary: () => sendFile(`${fileBase()} ${ui.year} tax summary.csv`, B.summaryCsv(D, ui.year), 'text/csv'),
+  dlEntries: () => sendXlsx(`${fileBase()} ${ui.year} entries.xlsx`, B.entriesSheets(D, ui.year)),
+  dlSummary: () => sendXlsx(`${fileBase()} ${ui.year} tax summary.xlsx`, [B.summarySheet(D, ui.year)]),
+  dlEntriesCsv: () => sendFile(`${fileBase()} ${ui.year} entries.csv`, B.entriesCsv(D, ui.year), 'text/csv'),
+  dlSummaryCsv: () => sendFile(`${fileBase()} ${ui.year} tax summary.csv`, B.summaryCsv(D, ui.year), 'text/csv'),
   backup: () => sendFile(`${fileBase()} backup ${today()}.json`, JSON.stringify({ app: 'yolandas-workbook', version: 2, saved: today(), income: D.income, expense: D.expense, trip: D.trip, clients: D.clients, bills: D.bills, taxpay: D.taxpay, gifts: D.gifts, settings: { biz: D.settings.biz, setAside: D.settings.setAside, rates: D.settings.rates, services: D.settings.services } }, null, 1), 'application/json'),
   signout: () => { stop(); signOut(auth) },
 };
