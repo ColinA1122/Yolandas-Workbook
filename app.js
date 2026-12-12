@@ -575,7 +575,7 @@ function openForm(kind, item, preset = {}) {
   }
   if (kind === 'expense' && x.scan) body = scanNotice(x.scan) + body;
   const title = { income: isNew ? 'Record a session' : 'Edit session', expense: isNew ? 'Add an expense' : 'Edit expense', trip: isNew ? 'Log a business trip' : 'Edit trip' }[kind];
-  openSheet(`<h3>${title}</h3>${body}${sheetBtns()}`, () => {
+  openSheet(`<h3>${title}</h3>${body}${sheetBtns()}${kind === 'trip' && !isNew ? `<button type="button" class="btn del wide" data-del="trip" data-id="${esc(item.id)}">Delete this trip</button>` : ''}`, () => {
     const date = g('#fDate'); if (!validDate(date)) return ferr('Please choose a date.');
     let it, bankT = null;
     if (kind === 'income') {
@@ -675,7 +675,7 @@ let drive = null, watchId = null, wakeLock = null, curTrip = null;
 const pendingTrips = () => lsGet(LS_WAIT, []);
 function waitingTrips() {
   const w = pendingTrips(); if (!w.length) return '';
-  return `<div class="note scan"><b>${w.length === 1 ? 'A drive is' : plural(w.length, 'drive') + ' are'} waiting for you.</b> Was it for work?${w.map(t => `<div class="wait"><span>${fdate(t.date)} · <b>${t.miles} miles</b></span><button class="btn ghost" data-a="tripReview" data-id="${esc(t.id)}">Decide</button></div>`).join('')}</div>`;
+  return `<div class="note scan"><b>${w.length === 1 ? 'A drive is' : plural(w.length, 'drive') + ' are'} waiting for you.</b> Was it for work?${w.map(t => `<div class="wait"><span>${fdate(t.date)} · <b>${t.miles} miles</b></span><span><button class="btn ghost" data-a="tripReview" data-id="${esc(t.id)}">Decide</button> <button class="rb del" data-a="tripDrop" data-id="${esc(t.id)}">Delete</button></span></div>`).join('')}</div>`;
 }
 function driveBar() {
   let b = $('#tripbar');
@@ -904,6 +904,7 @@ const A = {
   scan: scanReceipt,
   startTrip: driveStart, endTrip: driveEnd, resumeTrip: driveResume,
   tripBiz: () => driveSave('biz'), tripPers: () => driveSave('personal'), tripLater: () => driveSave('later'),
+  tripDrop: b => { const all = pendingTrips(), t = all.find(p => p.id === b.dataset.id); if (!t) return; lsSet(LS_WAIT, all.filter(p => p !== t)); render(); toast('Drive deleted.', () => { lsSet(LS_WAIT, [...pendingTrips(), t]); render() }) },
   tripReview: b => { const t = pendingTrips().find(p => p.id === b.dataset.id); if (t) driveSheet(t) },
   pickAmt: b => { $('#fAmt').value = b.dataset.v; syncBankBox() },
   dupAttach: () => { if (!dup) return; const { ex, photo } = dup; setDoc(ref('receipts', ex.id), { img: photo, ts: Date.now() }).catch(saveErr); closeSheet(); put('expense', { ...ex, photo: true, receipt: true }); toast(`Photo added to ${ex.vendor || 'that expense'}.`) },
@@ -984,7 +985,7 @@ document.addEventListener('click', e => {
   const b = e.target.closest('button,a'); if (!b) return;
   if (b.dataset.new) { e.preventDefault(); return openForm(b.dataset.new) }
   if (b.dataset.edit) { const it = D[b.dataset.edit].find(x => x.id === b.dataset.id); if (it) openForm(b.dataset.edit, it); return }
-  if (b.dataset.del) return remove(b.dataset.del, b.dataset.id);
+  if (b.dataset.del) { if (!$('#modal').hidden) closeSheet(); return remove(b.dataset.del, b.dataset.id) }
   if (b.dataset.a && A[b.dataset.a]) A[b.dataset.a](b, e);
 });
 document.addEventListener('input', e => { if (e.target.id === 'q') { ui.q = e.target.value; refocus = true; render() } });

@@ -213,3 +213,6 @@ table.rep tr.grp td:first-child{font-weight:700}table.rep tr.sum td{font-weight:
 @keyframes pulse{50%{opacity:.3}}
 @media(min-width:761px){.tripbar{left:auto;right:20px;bottom:20px;width:380px}}
 .wait{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-top:10px}
+
+.btn.del{background:transparent;color:var(--coral);border:1px solid var(--coral)}.btn.wide{width:100%;margin-top:12px}
+.rb.del{border-color:var(--coral)}
