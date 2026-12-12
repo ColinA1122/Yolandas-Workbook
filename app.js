@@ -188,19 +188,21 @@ async function connectBank(token, since) {
   } catch (e) { toast(e.message) }
 }
 const learn = (t, what) => { const n = K.normDesc(t.desc); if (n) putSettings({ rules: { ...(D.settings.rules || {}), [n]: what } }) };
-function bankAct(id, action, cat) {
-  const t = D.bank.find(x => x.id === id); if (!t) return;
+function bankAct(id, action, cat, quiet) {
+  const t = D.bank.find(x => x.id === id); if (!t) return false;
   if (action === 'expense') {
-    if (!B.CAT[cat]) return toast('Choose a category first.');
+    if (!B.CAT[cat]) { toast('Choose a category first.'); return false }
     const x = K.toExpense(t, cat); put('expense', x, true); put('bank', { ...t, status: 'expense', link: x.id }, true); learn(t, cat);
   } else if (action === 'match') {
-    const m = K.findMatch(t, D); if (!m) return;
+    const m = K.findMatch(t, D); if (!m) return false;
     put('expense', { ...m, bankId: t.id }, true); put('bank', { ...t, status: 'match', link: m.id }, true);
   } else if (action === 'income') {
     const x = B.clean('income', { id: 'bk_' + t.id.slice(-60), date: t.date, client: K.niceName(t.desc), service: 'Other income', amount: t.amount, tip: 0, method: 'Bank deposit' });
     put('income', x, true); put('bank', { ...t, status: 'income', link: x.id }, true); learn(t, 'income');
   } else { put('bank', { ...t, status: action, link: '' }, true); learn(t, action) }
   render();
+  if (!quiet) toast({ expense: `Added as ${B.catShort(cat)}.`, match: 'Matched to the expense you entered.', income: 'Added as income.', personal: 'Set aside as not business.', counted: 'Marked as already in your sessions.' }[action] || 'Done.', () => bankUndo(id));
+  return true;
 }
 function bankUndo(id) {
   const t = D.bank.find(x => x.id === id); if (!t) return;
@@ -234,7 +236,7 @@ function render() {
   const keep = document.activeElement && document.activeElement.id && v.contains(document.activeElement) ? document.activeElement.id : '';
   v.innerHTML = (VIEWS[ui.view] || home)();
   // phone tables: give each cell its column name so rows read as little cards
-  for (const tb of v.querySelectorAll('table.stack')) { const hd = [...tb.rows[0].cells].map(c => c.textContent); for (const tr of tb.querySelectorAll('tbody tr, tfoot tr')) { let i = 0; for (const c of tr.cells) { c.dataset.l = hd[i] || ''; i += c.colSpan } } }
+  for (const tb of v.querySelectorAll('table.stack')) { const hd = [...tb.rows[0].cells].map(c => c.textContent); for (const tr of tb.querySelectorAll('tbody tr, tfoot tr')) { let i = 0; for (const c of tr.cells) { c.dataset.l = c.colSpan > 1 ? '' : (hd[i] || ''); i += c.colSpan } } }
   if (refocus || keep === 'q') { refocus = false; const q = $('#q'); if (q) { q.focus(); q.setSelectionRange(q.value.length, q.value.length) } }
 }
 let refocus = false;
@@ -588,9 +590,16 @@ function openForm(kind, item, preset = {}) {
     else if (kind === 'expense') { if (!(gn('#fAmt') > 0)) return ferr('Please enter the amount.'); bankT = scanBank(x, gn('#fAmt')); it = { vendor: g('#fVendor'), cat: g('#fCat'), amount: gn('#fAmt'), method: g('#fMethod'), receipt: $('#fRec').checked, photo: !!(x.photo || pendingPhoto), note: g('#fNote'), billId: x.billId, bankId: x.bankId || (bankT && bankT.id) } }
     else { if (!(gn('#fMiles') > 0)) return ferr('Please enter the miles driven.'); it = { purpose: g('#fPurpose'), miles: gn('#fMiles'), note: g('#fNote') } }
     const full = B.clean(kind, { ...it, date, id: (item && item.id) || newId(), ts: (item && item.ts) || Date.now() });
-    if (kind === 'expense' && pendingPhoto) setDoc(ref('receipts', full.id), { img: pendingPhoto, ts: Date.now() }).catch(saveErr);
+    const newPhoto = kind === 'expense' && !!pendingPhoto, bank0 = bankT ? D.bank.find(b => b.id === bankT.id) : null;
+    if (newPhoto) setDoc(ref('receipts', full.id), { img: pendingPhoto, ts: Date.now() }).catch(saveErr);
     closeSheet(); if (B.yearOf(date) !== ui.year && B.isPaid(full)) ui.year = B.yearOf(date);
-    put(kind, full); toast(bankT ? 'Saved and matched to your bank charge.' : isNew ? 'Saved.' : 'Changes saved.');
+    put(kind, full);
+    // Undo puts things back the way they were (an edit that swapped the receipt photo can't be undone)
+    toast(bankT ? 'Saved and matched to your bank charge.' : isNew ? 'Saved.' : 'Changes saved.', !isNew && newPhoto ? null : () => {
+      if (item) put(kind, item, true); else { del(kind, full.id); if (newPhoto) deleteDoc(ref('receipts', full.id)).catch(() => { }) }
+      if (bank0) put('bank', bank0, true);
+      render();
+    });
     // the bank charge it matches is now taken care of, so it leaves the bank review list
     if (bankT) { const t = D.bank.find(b => b.id === bankT.id); if (t && t.status === 'review') { put('bank', { ...t, status: 'match', link: full.id }, true); learn(t, full.cat); render() } }
   });
@@ -761,7 +770,7 @@ function markPaidForm(id) {
     ${field('fMethod', 'Paid by', `<select id="fMethod">${opt(B.PAY_IN, 'Card')}</select>`)}${sheetBtns('Mark paid')}`, () => {
     const date = g('#fDate'); if (!validDate(date)) return ferr('Please choose a date.');
     const full = B.clean('income', { ...x, paid: true, svcDate: x.svcDate || x.date, date, amount: gn('#fAmt') || 0, tip: gn('#fTip') || 0, method: g('#fMethod') });
-    closeSheet(); put('income', full); toast('Marked as paid.');
+    closeSheet(); put('income', full); toast('Marked as paid.', () => { put('income', x) });
   });
 }
 function clientForm(key, name) {
@@ -802,7 +811,7 @@ function taxPayForm(q, amt) {
     <div class="two">${field('tAmt', 'Amount paid ($)', `<input id="tAmt" type="number" inputmode="decimal" min="0" step="0.01" value="${+amt || ''}">`)}${field('tDate', 'Date paid', `<input id="tDate" type="date" value="${today()}">`)}</div>
     ${field('tNote', 'Note (optional)', `<input id="tNote" placeholder="e.g. IRS Direct Pay confirmation #">`)}${sheetBtns()}`, () => {
     if (!(gn('#tAmt') > 0)) return ferr('Please enter the amount.'); if (!validDate(g('#tDate'))) return ferr('Please choose a date.');
-    closeSheet(); put('taxpay', { id: newId(), year: ui.year, q: +q, amount: B.r2(gn('#tAmt')), date: g('#tDate'), note: g('#tNote').slice(0, 200), ts: Date.now() }); toast('Payment recorded.');
+    const pid = newId(); closeSheet(); put('taxpay', { id: pid, year: ui.year, q: +q, amount: B.r2(gn('#tAmt')), date: g('#tDate'), note: g('#tNote').slice(0, 200), ts: Date.now() }); toast('Payment recorded.', () => { del('taxpay', pid); render() });
   });
 }
 function giftForm(gift) {
@@ -828,7 +837,7 @@ function giftForm(gift) {
     closeSheet(); put('gifts', doc_);
     // the sale is income the day it's paid for
     put('income', B.clean('income', { id: 'gift-' + id, date, client: doc_.buyer || doc_.recipient, service: kind === 'package' ? `Package of ${doc_.sessions} sessions (${doc_.code})` : `Gift certificate ${doc_.code}${doc_.recipient ? ' for ' + doc_.recipient : ''}`, amount: doc_.price, tip: 0, method: doc_.method, note: '' }));
-    toast(gift ? 'Saved.' : 'Sold. The payment is in your income.');
+    toast(gift ? 'Saved.' : 'Sold. The payment is in your income.', gift ? null : () => { del('gifts', id); del('income', 'gift-' + id); render() });
     // a new sale, or a new address: show the card so she can check it and send it
     if (email && !doc_.sentAt) emailGiftForm(id);
   });
@@ -893,7 +902,7 @@ function useGiftForm(id) {
     // no new money changes hands (it was counted when sold), so the session is $0 plus any tip
     put('income', B.clean('income', { id: incomeId, date, client: g('#uClient'), service: `${g('#uSvc') || 'Session'} (paid with ${gf.code})`, amount: 0, tip: gn('#uTip') || 0, method: 'Gift certificate', giftId: gf.id, note: gf.kind === 'package' ? '' : `${money(amt)} used` }), true);
     put('gifts', { ...gf, used: [...(gf.used || []), { date, amount: amt, incomeId }] });
-    closeSheet(); toast(`Used. ${gf.kind === 'package' ? plural(left - 1, 'session') : money(left - amt)} left.`);
+    closeSheet(); toast(`Used. ${gf.kind === 'package' ? plural(left - 1, 'session') : money(left - amt)} left.`, () => { del('income', incomeId); put('gifts', gf) });
   });
 }
 
@@ -942,9 +951,9 @@ const A = {
   bankNoMatch: b => { const t = D.bank.find(x => x.id === b.dataset.id); if (t) put('bank', { ...t, noMatch: true }) },
   bankUndo: b => bankUndo(b.dataset.id),
   acceptAll: () => {
-    let n = 0;
-    for (const t of D.bank.filter(t => t.status === 'review')) { const s = K.suggest(t, D); if (s.action === 'match' || s.why || (s.action === 'expense' && s.cat)) { bankAct(t.id, s.action, s.cat); n++ } }
-    toast(`Done: ${plural(n, 'transaction')} sorted.`);
+    const ids = [];
+    for (const t of D.bank.filter(t => t.status === 'review')) { const s = K.suggest(t, D); if (s.action === 'match' || s.why || (s.action === 'expense' && s.cat)) { if (bankAct(t.id, s.action, s.cat, true)) ids.push(t.id) } }
+    toast(`Done: ${plural(ids.length, 'transaction')} sorted.`, ids.length ? () => { for (const id of ids) bankUndo(id) } : null);
   },
   printRep: () => window.print(),
   csvRep: () => { const r = reportData(); sendFile(`${fileBase()} ${r.title} ${r.sub.replace(/[^\w -]/g, '')}.csv`.slice(0, 120), B.toCsv([r.head, ...r.rows]), 'text/csv') },
