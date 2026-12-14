@@ -505,7 +505,7 @@ function invoicesV() {
   const list = D.invoices.slice().sort((x, y) => (y.date || '').localeCompare(x.date || '') || (y.ts || 0) - (x.ts || 0)), st = i => IV.statusOf(i, D.income, today());
   const open = list.filter(i => st(i).key !== 'paid'), owed = B.r2(open.reduce((s, i) => s + (+i.total || 0), 0)), paid = B.r2(list.filter(i => st(i).key === 'paid').reduce((s, i) => s + (+i.total || 0), 0));
   const card = i => { const s = st(i); return `<article class="card gcard"><div class="qh"><b>${esc(i.number)} · ${esc(i.client)}</b>${pill(s.label, s.key === 'paid' ? 'ok' : s.key === 'late' ? 'warn' : '')}</div>
-    <div class="hint">${money(i.total)} · ${fdateY(i.date)}${i.sentAt ? ` · emailed to ${esc(i.email)} on ${fdateY(i.sentAt)}` : ''}</div>
+    <div class="hint">${money(i.total)} · ${fdateY(i.date)}${i.sentAt ? ` · emailed to ${esc(i.email)} on ${fdateY(i.sentAt)}` : ''}</div>${i.unconfirmed ? '<div class="hint">Google did not confirm this one. Look in your Gmail Sent folder to be sure it went out.</div>' : ''}
     <div class="hint">${esc((i.items || []).map(x => x.desc).join(', '))}</div>
     <div class="bact">${s.key !== 'paid' ? `<button class="btn" data-a="ivPaid" data-id="${esc(i.id)}">Mark paid</button>` : ''}<button class="btn ghost" data-a="ivEdit" data-id="${esc(i.id)}">${s.key === 'paid' ? 'Send again' : 'Edit or send again'}</button><button class="rb del" data-a="ivRemove" data-id="${esc(i.id)}">Delete</button></div></article>` };
   return `${head('Invoices', '<button class="btn cta" data-a="newInvoice">+ New invoice</button>')}<p class="lead">Email a bill to a client from your own Gmail. It shows up under “Not paid yet” until you mark it paid. Then it counts as income, the day the money came in.</p>
@@ -540,15 +540,18 @@ function invoiceForm(id, preset = {}) {
     const btn = $('#fSave'); btn.disabled = true; btn.textContent = 'Sending…'; ferr('');
     try {
       const token = await mailToken();
-      await G.sendGmail(token, IV.buildMessage({ from: ui.user.email, to, inv: rec, biz: D.settings.biz, text }));
+      // Gmail sometimes sends the email but the browser never hears back ("Failed to fetch"). If we are online, trust that it went out.
+      let unconfirmed = false;
+      try { await G.sendGmail(token, IV.buildMessage({ from: ui.user.email, to, inv: rec, biz: D.settings.biz, text })) }
+      catch (e) { if (e && e.name === 'TypeError' && navigator.onLine) unconfirmed = true; else throw e }
       // it sits in her income as "not paid yet" until she marks it paid, so nothing is counted twice
       const incId = (inv && inv.incomeId) || newId(), old = D.income.find(i => i.id === incId);
       if (!old || old.paid === false) put('income', B.clean('income', { id: incId, date: old ? old.date : today(), svcDate: date, paid: false, client: rec.client, service: 'Invoice ' + number, amount: rec.total, tip: 0, method: '', note: old ? old.note : '', ts: old ? old.ts : Date.now() }), true);
-      put('invoices', { ...rec, incomeId: incId, sentAt: today() }, true);
+      put('invoices', { ...rec, incomeId: incId, sentAt: today(), unconfirmed }, true);
       const key = B.clientKey(client), info = D.clients.find(c => c.id === key); if (!info || !info.email) put('clients', { ...(info || { name: client }), id: key, name: (info && info.name) || client.slice(0, 80), email: to, ts: Date.now() }, true);
       if ((D.settings.payNote || '') !== pay) putSettings({ payNote: pay });
       render(); if (btn.isConnected) closeSheet();
-      toast(`Sent to ${to}.`);
+      toast(`Invoice sent to ${to}.`);
     } catch (e) {
       if (e.status === 401) mail = null;
       if (!btn.isConnected) return toast('The invoice was not sent.');
