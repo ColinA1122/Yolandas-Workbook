@@ -10,6 +10,7 @@ import * as RC from './receipt.js';
 import * as DR from './drive.js';
 import * as XL from './xlsx.js';
 import * as H from './help.js';
+import * as BA from './batch.js';
 
 // ---------- helpers ----------
 const $ = s => document.querySelector(s);
@@ -235,7 +236,7 @@ function render() {
   const rc = reviewCount();
   for (const b of document.querySelectorAll('[data-badge=bank]')) { b.textContent = rc || ''; b.hidden = !rc }
   for (const a of document.querySelectorAll('[data-nav]')) {
-    const v = ui.view === 'client' ? 'income' : ui.view;
+    const v = ui.view === 'client' ? 'income' : ui.view === 'receipts' ? 'expense' : ui.view;
     const on = a.dataset.nav === v || (a.dataset.nav === 'more' && ['trip', 'tax', 'settings', 'more', 'bank', 'reports', 'gifts'].includes(v) && a.closest('.bnav'));
     on ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current');
   }
@@ -246,6 +247,7 @@ function render() {
   // phone tables: give each cell its column name so rows read as little cards
   for (const tb of v.querySelectorAll('table.stack')) { const hd = [...tb.rows[0].cells].map(c => c.textContent); for (const tr of tb.querySelectorAll('tbody tr, tfoot tr')) { let i = 0; for (const c of tr.cells) { c.dataset.l = c.colSpan > 1 ? '' : (hd[i] || ''); i += c.colSpan } } }
   if (refocus || keep === 'q') { refocus = false; const q = $('#q'); if (q) { q.focus(); q.setSelectionRange(q.value.length, q.value.length) } }
+  batchBar();
 }
 let refocus = false;
 
@@ -257,6 +259,7 @@ const seg = (act, cur, opts) => `<div class="seg" role="group">${opts.map(([v, l
 // ----- Home -----
 function todoItems() {
   const out = [];
+  const rq = RQ.counts(); if (rq.done + rq.failed) out.push(['#receipts', `${plural(rq.done + rq.failed, 'receipt')} ready to check`, 'Look them over, then add them to your expenses']);
   const rc = reviewCount(); if (rc) out.push(['#bank', `${plural(rc, 'bank transaction')} to review`, 'Tap to sort them into business or personal']);
   const unpaid = D.income.filter(x => !B.isPaid(x)); if (unpaid.length) out.push(['#income', `${plural(unpaid.length, 'client')} still owe${unpaid.length === 1 ? 's' : ''} you ${money(unpaid.reduce((s, x) => s + (+x.amount || 0), 0))}`, 'Mark them paid when the money comes in']);
   const nt = B.nextTaxDue(D, today()); if (nt) out.push(['#tax', nt.status === 'late' || nt.daysLeft < 0 ? `Estimated tax for ${nt.label} was due ${fdate(nt.due)}` : `Estimated tax due ${fdateL(nt.due)}`, `Suggested payment ${money(nt.left)}`]);
@@ -354,7 +357,7 @@ function expenseV() {
   const l = B.inYear(D.expense, ui.year).filter(x => match(x, ['vendor', 'note', 'method']) && (!ui.cat || x.cat === ui.cat) && (ui.flt !== 'noreceipt' || !x.receipt)).sort(B.byDate).reverse();
   const by = B.spendingByCat(D, `${ui.year}-01-01`, `${ui.year}-12-31`);
   const sel = `<select id="catF" aria-label="Category"><option value="">All categories</option>${B.CATS.map(c => `<option value="${c[0]}"${ui.cat === c[0] ? ' selected' : ''}>${esc(c[1])}</option>`).join('')}</select><label class="ck"><input type="checkbox" id="nrF"${ui.flt === 'noreceipt' ? ' checked' : ''}> Missing receipt only</label>`;
-  return `${head('Expenses', `<div class="acts2"><button class="btn cta" data-a="scan"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg> Scan a receipt</button><button class="btn ghost" data-new="expense">+ Add an expense</button></div>`)}<p class="lead">What you spent on the business in ${ui.year}, sorted into the categories your tax return uses.</p>${sg}
+  return `${head('Expenses', `<div class="acts2"><button class="btn cta" data-a="scan"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg> Scan a receipt</button><button class="btn ghost" data-new="expense">+ Add an expense</button><button class="btn ghost" data-a="batchPick">Add many receipts</button></div>`)}<p class="lead">What you spent on the business in ${ui.year}, sorted into the categories your tax return uses.</p>${sg}
   <div class="chips">${by.map(c => `<button class="chip" data-a="catChip" data-c="${c.cat}">${esc(B.catShort(c.cat))}<b>${money(c.amt)}</b></button>`).join('')}</div>
   ${search('Search store, vendor, notes', sel)}
   ${l.length ? `<div class="scroll"><table class="stack"><thead><tr><th>Date</th><th>Paid to</th><th>Category</th><th>Receipt</th><th class="num">Amount</th><th></th></tr></thead><tbody>
@@ -541,7 +544,7 @@ function moreV() {
   <a href="#gifts">Gift certificates &amp; packages<span>${s.open.length ? `${s.open.length} active` : 'Sell and track'}</span></a>
   <a href="#settings">Settings &amp; backup<span>Name, prices, backup</span></a></div>`;
 }
-const VIEWS = { home, income: incomeV, client: clientV, expense: expenseV, bank: bankV, trip: tripV, tax: taxV, reports: reportsV, gifts: giftsV, settings: settingsV, more: moreV };
+const VIEWS = { home, income: incomeV, client: clientV, expense: expenseV, bank: bankV, trip: tripV, tax: taxV, reports: reportsV, gifts: giftsV, settings: settingsV, more: moreV, receipts: receiptsV };
 
 // ---------- forms ----------
 const uniq = a => [...new Set(a.filter(Boolean))];
@@ -958,13 +961,147 @@ function helpSheet() {
   };
 }
 
+
+// ---------- many receipts at once ----------
+// Photos wait in a queue and are read one after another in the background. She checks them on one screen, grouped by store,
+// picks a category for each store, and the app adds them all as expenses and remembers each store for next time.
+const rv = {};   // what she has typed on the check screen, by receipt id (so it survives the screen redrawing)
+const urlCache = new Map();
+const photoUrl = r => {
+  let u = urlCache.get(r.id);
+  if (!u) { const bin = atob(r.photo.split(',')[1]), a = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) a[i] = bin.charCodeAt(i); u = URL.createObjectURL(new Blob([a], { type: 'image/jpeg' })); urlCache.set(r.id, u) }
+  return u;
+};
+const dropUrl = id => { const u = urlCache.get(id); if (u) { URL.revokeObjectURL(u); urlCache.delete(id) } };
+let rvLate = false;
+const RQ = BA.createQueue({ shrink, onChange: () => {
+  batchBar();
+  const a = document.activeElement;
+  if (a && $('#view') && $('#view').contains(a) && /^(INPUT|SELECT|TEXTAREA)$/.test(a.tagName)) rvLate = true;   // don't pull the screen out from under her while she types
+  else if (ready()) render();
+} });
+document.addEventListener('focusout', () => { if (rvLate) setTimeout(() => { const a = document.activeElement; if (rvLate && !(a && $('#view').contains(a) && /^(INPUT|SELECT|TEXTAREA)$/.test(a.tagName))) { rvLate = false; render() } }, 250) });
+
+const rvRows = () => BA.rowsFor(RQ.items, D).map(r => ({ ...r, ...(rv[r.id] || {}) }));
+const rvNum = v => { const n = parseFloat(String(v).replace(/[$,\s]/g, '')); return n > 0 ? B.r2(n) : 0 };
+const rvPicked = rows => rows.filter(r => r.inc);
+function batchPick() {
+  const inp = document.createElement('input'); inp.type = 'file'; inp.accept = 'image/*'; inp.multiple = true;
+  inp.onchange = async () => {
+    const files = [...inp.files]; if (!files.length) return;
+    closeSheet(); toast(`Getting ${plural(files.length, 'photo')} ready…`);
+    const { added, bad } = await RQ.add(files);
+    toast(added ? `${plural(added, 'receipt')} added. I'll read ${added === 1 ? 'it' : 'them'} in the background.${bad ? ` ${plural(bad, 'photo')} could not be used.` : ''}` : 'I could not use those photos.');
+  };
+  inp.click();
+}
+function batchBar() {
+  let b = $('#rcbar'); const c = RQ.counts(), gate = $('#gate');
+  if (!c.total || ui.view === 'receipts' || (gate && !gate.hidden)) { if (b) b.remove(); return }
+  if (!b) { b = document.createElement('div'); b.id = 'rcbar'; b.className = 'tripbar rcbar'; b.setAttribute('role', 'status'); document.body.appendChild(b) }
+  const busy = c.waiting + c.reading, fin = c.done + c.failed;
+  b.innerHTML = RQ.error ? `<span class="dot off"></span><div><b>Can’t read receipts right now</b><div class="hint">${esc(RQ.error)}</div></div><button class="btn ghost" data-a="batchRetry">Try again</button>`
+    : busy ? `<span class="dot"></span><div><b>Reading receipts… ${fin} of ${c.total}</b><div class="hint">You can keep using the app.</div></div><button class="btn ghost" data-a="goReceipts">Open</button>`
+      : `<span class="dot"></span><div><b>${plural(c.total, 'receipt')} ready</b><div class="hint">Check them, then add them to your expenses.</div></div><button class="btn" data-a="goReceipts">Check</button>`;
+}
+const catSel = (val, attrs) => `<select ${attrs} aria-label="Category"><option value="">Choose a category…</option>${B.CATS.map(c => `<option value="${c[0]}"${val === c[0] ? ' selected' : ''}>${esc(c[1])}</option>`).join('')}</select>`;
+function receiptsV() {
+  const c = RQ.counts(), rows = rvRows(), { groups, help } = BA.groupRows(rows), busy = c.waiting + c.reading, fin = c.done + c.failed;
+  const note = r => [
+    r.dup ? `<div class="rn warn">Already in your books: ${esc(r.dup.vendor)} ${money(r.dup.amount)} on ${fdate(r.dup.date)}.${r.dup.photo ? '' : ` <button type="button" class="linkb" data-a="rcAttach" data-id="${esc(r.id)}">Add this photo to it</button>`}</div>` : '',
+    r.copy ? '<div class="rn warn">This looks like the same receipt as another one here.</div>' : '',
+    r.bank && r.inc !== false ? `<div class="rn ok">Matches a charge from your bank on ${fdate(r.bank.date)}. They will be connected.</div>` : '',
+    r.personal ? `<div class="rn">${esc(r.why)} Check “Add” if you want it anyway.</div>` : '',
+    r.help ? '<div class="rn warn">I couldn’t read all of this one. Please fill in what’s missing.</div>' : ''].join('');
+  const amt = v => typeof v === 'number' ? v.toFixed(2) : esc(v);
+  const row = (r, own) => `<div class="rrow${r.inc ? '' : ' off'}" data-row="${esc(r.id)}"><button type="button" class="thumb" data-a="rcPhoto" data-id="${esc(r.id)}" aria-label="Show the photo"><img alt="" src="${photoUrl(r)}"></button>
+    <div class="rf">${own ? `<label>Store<input data-rv data-id="${esc(r.id)}" data-f="vendor" value="${esc(r.vendor)}" maxlength="60"></label>${catSel(r.cat, `data-rv data-id="${esc(r.id)}" data-f="cat"`)}` : ''}
+    <div class="two"><label>Date<input type="date" data-rv data-id="${esc(r.id)}" data-f="date" value="${esc(r.date)}"></label><label>Amount<input inputmode="decimal" data-rv data-id="${esc(r.id)}" data-f="amount" value="${amt(r.amount)}" placeholder="0.00"></label></div>${note(r)}
+    <div class="rside"><label class="ck"><input type="checkbox" data-rv data-id="${esc(r.id)}" data-f="inc"${r.inc ? ' checked' : ''}> Add this one</label><button type="button" class="rb del" data-a="rcDrop" data-id="${esc(r.id)}" aria-label="Throw this receipt away">Throw away</button></div></div></div>`;
+  const grp = g => { const f = g.rows[0], inc = g.rows.filter(r => r.inc), tot = inc.reduce((s, r) => s + rvNum(r.amount), 0), label = inc.length === g.rows.length ? plural(g.rows.length, 'receipt') : `${inc.length} of ${g.rows.length} checked`;
+    return `<section class="card rg"><div class="rgh"><input class="rgn" data-rvg data-key="${esc(g.key)}" data-f="vendor" value="${esc(f.vendor)}" maxlength="60" aria-label="Store name"><span class="pill">${label} · ${money(tot)}</span></div>
+      ${catSel(f.cat, `data-rvg data-key="${esc(g.key)}" data-f="cat"`)}${f.why && !f.personal ? `<div class="hint">${esc(f.why)}</div>` : ''}${g.rows.map(r => row(r, false)).join('')}</section>` };
+  return `${head('Receipts to check', `<div class="acts2"><button class="btn ghost" data-a="batchPick">Add more receipts</button></div>`)}
+  <p class="lead">Pick a category for each store once. I’ll remember it, so next time these stores fill in by themselves.</p>
+  ${busy ? `<section class="card rprog"><b>Reading your receipts… ${fin} of ${c.total}</b><div class="meter"><i style="width:${Math.round(100 * fin / c.total)}%"></i></div><p class="hint" style="margin:6px 0 0">You can leave this screen. The rest will show up here as they are read.${RC.engineMode ? '' : ' The first time takes a minute or two while the reader downloads.'}</p></section>` : ''}
+  ${RQ.error ? `<section class="card warnbox"><b>${esc(RQ.error)}</b><div class="bact"><button class="btn" data-a="batchRetry">Try again</button></div></section>` : ''}
+  ${!rows.length && !busy ? `<p class="empty">No receipts waiting.<br><button class="btn" data-a="batchPick" style="margin-top:12px">Add many receipts</button></p>` : ''}
+  ${groups.map(grp).join('')}
+  ${help.length ? `<h3>Need a little help</h3>${help.map(r => `<section class="card rg">${row(r, true)}</section>`).join('')}` : ''}
+  ${rows.length ? `<div class="rcsave"><button class="btn big" data-a="rcSave" id="rcSaveBtn">${rvCountText(rows)}</button></div>` : ''}`;
+}
+const rvCountText = rows => { const n = rvPicked(rows).length; return n ? `Add ${plural(n, 'receipt')} to my expenses` : 'Nothing checked yet' };
+// she typed or picked something on the check screen
+function rvEdit(t, final) {
+  const f = t.dataset.f, val = t.type === 'checkbox' ? t.checked : t.value, all = rvRows();
+  const targets = t.dataset.key !== undefined ? all.filter(r => !r.help && r.key === t.dataset.key) : all.filter(r => r.id === t.dataset.id);
+  for (const r of targets) {
+    rv[r.id] = { ...(rv[r.id] || {}), [f]: val };
+    // filling in a row I couldn't read means she wants it added
+    if (r.help && f !== 'inc' && String(val).trim() && !(rv[r.id].inc === false)) { rv[r.id].inc = true; const cb = document.querySelector(`input[data-f=inc][data-id="${r.id}"]`); if (cb) cb.checked = true; const el = document.querySelector(`[data-row="${r.id}"]`); if (el) el.classList.remove('off') }
+  }
+  if (f === 'inc') { const el = document.querySelector(`[data-row="${t.dataset.id}"]`); if (el) el.classList.toggle('off', !val) }
+  if (final && f === 'cat' && t.dataset.key === undefined) { /* one receipt's category, nothing else to update */ }
+  const btn = $('#rcSaveBtn'); if (btn) btn.textContent = rvCountText(rvRows());
+}
+document.addEventListener('input', e => { if (e.target.dataset && (e.target.dataset.rv !== undefined || e.target.dataset.rvg !== undefined)) rvEdit(e.target, false) });
+document.addEventListener('change', e => { if (e.target.dataset && (e.target.dataset.rv !== undefined || e.target.dataset.rvg !== undefined)) rvEdit(e.target, true) });
+function batchPhoto(id) {
+  const r = RQ.items.find(i => i.id === id); if (!r) return;
+  openSheet(`<h3>Receipt</h3><div class="receipt"><img alt="Receipt photo" src="${photoUrl(r)}"></div><div class="fbtn"><button type="button" class="btn" data-a="close">Close</button></div>`);
+}
+async function batchDrop(id) {
+  const gone = await RQ.remove([id]); delete rv[id];
+  toast('Receipt thrown away.', () => RQ.restore(gone));
+}
+// the receipt is already in her books: keep the photo with that expense and clear this one
+function batchAttach(id) {
+  const r = rvRows().find(x => x.id === id), it = RQ.items.find(x => x.id === id); if (!r || !r.dup || !it) return;
+  const ex = r.dup; setDoc(ref('receipts', ex.id), { img: it.photo, ts: Date.now() }).catch(saveErr); put('expense', { ...ex, photo: true, receipt: true }, true);
+  RQ.remove([id]); toast(`Photo added to ${ex.vendor || 'that expense'}.`);
+}
+function batchSave() {
+  const rows = rvRows(), pick = rvPicked(rows);
+  if (!pick.length) return toast('Nothing is checked.');
+  const flag = (r, why) => { const el = document.querySelector(`[data-row="${r.id}"]`); if (el) { el.classList.add('need'); el.scrollIntoView({ block: 'center', behavior: 'smooth' }) } toast(why) };
+  document.querySelectorAll('.rrow.need').forEach(e => e.classList.remove('need'));
+  for (const r of pick) {
+    if (!String(r.vendor || '').trim()) return flag(r, 'Please type the store name.');
+    if (!validDate(r.date)) return flag(r, `Please choose the date for ${r.vendor}.`);
+    if (!rvNum(r.amount)) return flag(r, `Please enter the amount for ${r.vendor}.`);
+    if (!r.cat) return flag(r, `Choose a category for ${r.vendor}.`);
+  }
+  const rules0 = D.settings.rules || {}, rules = { ...rules0 }, made = [], banks0 = [], usedBank = new Set(), now = Date.now();
+  for (const r of pick) {
+    const id = newId(), bk = r.bank && !usedBank.has(r.bank.id) ? D.bank.find(t => t.id === r.bank.id && t.status === 'review') : null;
+    if (bk) usedBank.add(bk.id);
+    const e = B.clean('expense', { id, date: r.date, vendor: r.vendor.trim(), cat: r.cat, amount: rvNum(r.amount), method: r.method, receipt: true, photo: true, bankId: bk && bk.id, ts: now + made.length });
+    setDoc(ref('receipts', id), { img: RQ.items.find(i => i.id === r.id).photo, ts: now }).catch(saveErr);
+    put('expense', e, true); made.push(e);
+    if (bk) { banks0.push(bk); put('bank', { ...bk, status: 'match', link: id }, true); const kb = K.normDesc(bk.desc); if (kb) rules[kb] = r.cat }
+    const k = K.normDesc(r.vendor); if (k) rules[k] = r.cat;
+  }
+  const firstDate = made.map(e => e.date).sort()[0]; if (firstDate && B.yearOf(firstDate) !== ui.year && !pick.some(r => B.yearOf(r.date) === ui.year)) ui.year = B.yearOf(firstDate);
+  const gone = RQ.items.filter(i => pick.some(r => r.id === i.id));
+  RQ.remove(gone.map(i => i.id)); for (const i of gone) { delete rv[i.id] }
+  putSettings({ rules });
+  toast(`Added ${plural(made.length, 'receipt')} to your expenses.`, () => {
+    for (const e of made) { del('expense', e.id); deleteDoc(ref('receipts', e.id)).catch(() => { }) }
+    for (const t of banks0) put('bank', t, true);
+    putSettings({ rules: rules0 }); RQ.restore(gone);
+  });
+  go('expense');
+}
+RQ.load();
+
 // ---------- actions ----------
 const A = {
   close: closeSheet,
   help: helpSheet, helpGo: b => helpGo(b.dataset.go),
   saveHelp: () => { const v = ($('#sHelp').value || '').trim(); if (v && !H.validEmail(v)) return toast('That email address does not look right.'); putSettings({ helpEmail: v }); toast(v ? 'Saved. The Help box can now send questions.' : 'Saved.') },
-  addMenu: () => openSheet(`<h3>What would you like to add?</h3><div class="pick"><button type="button" class="bigb" data-new="income">Record a session</button><button type="button" class="bigb alt" data-a="startTrip">Start a drive (counts the miles)</button><button type="button" class="bigb alt" data-a="scan">Scan a receipt</button><button type="button" class="bigb alt" data-new="expense">Add an expense</button><button type="button" class="bigb alt" data-new="trip">Log a business trip</button><button type="button" class="bigb alt" data-a="sellGift">Sell a gift certificate or package</button></div><div class="fbtn"><button type="button" class="btn ghost" data-a="close">Cancel</button></div>`),
+  addMenu: () => openSheet(`<h3>What would you like to add?</h3><div class="pick"><button type="button" class="bigb" data-new="income">Record a session</button><button type="button" class="bigb alt" data-a="startTrip">Start a drive (counts the miles)</button><button type="button" class="bigb alt" data-a="scan">Scan a receipt</button><button type="button" class="bigb alt" data-a="batchPick">Add many receipts at once</button><button type="button" class="bigb alt" data-new="expense">Add an expense</button><button type="button" class="bigb alt" data-new="trip">Log a business trip</button><button type="button" class="bigb alt" data-a="sellGift">Sell a gift certificate or package</button></div><div class="fbtn"><button type="button" class="btn ghost" data-a="close">Cancel</button></div>`),
   scan: scanReceipt,
+  batchPick, batchRetry: () => RQ.retry(), goReceipts: () => go('receipts'), rcSave: batchSave, rcDrop: b => batchDrop(b.dataset.id), rcPhoto: b => batchPhoto(b.dataset.id), rcAttach: b => batchAttach(b.dataset.id),
   startTrip: driveStart, endTrip: driveEnd, resumeTrip: driveResume,
   tripBiz: () => driveSave('biz'), tripPers: () => driveSave('personal'), tripLater: () => driveSave('later'),
   tripDrop: b => { const all = pendingTrips(), t = all.find(p => p.id === b.dataset.id); if (!t) return; lsSet(LS_WAIT, all.filter(p => p !== t)); render(); toast('Drive deleted.', () => { lsSet(LS_WAIT, [...pendingTrips(), t]); render() }) },

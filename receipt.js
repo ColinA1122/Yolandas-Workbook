@@ -6,18 +6,35 @@ import { normDesc } from './bank.js';
 
 const PKG = 'https://cdn.jsdelivr.net/npm/@paddleocr/paddleocr-js@0.3.2/+esm';
 const WASM = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/dist/';
-let engine = null;
-// loads the reader the first time it is needed (a big download, then kept by the browser)
+const WORKER_ENTRY = 'https://cdn.jsdelivr.net/npm/@paddleocr/paddleocr-js@0.3.2/dist/assets/worker-entry-Dtffs1su.js';
+let engine = null, noWorker = false;
+export let engineMode = '';
+// a tiny wrapper page lets the reader's own worker file load from the CDN, so reading happens off the main screen
+const makeWorker = () => new Worker(URL.createObjectURL(new Blob([`import ${JSON.stringify(WORKER_ENTRY)};`], { type: 'text/javascript' })), { type: 'module' });
+// loads the reader the first time it is needed (a big download, then kept by the browser).
+// It runs in a background worker so the app stays smooth; if a phone can't do that, it runs on the main page instead.
 export function loadEngine() {
   return engine ||= (async () => {
     const m = await import(PKG);
-    return m.PaddleOCR.create({ lang: 'en', ocrVersion: 'PP-OCRv5', ortOptions: { backend: 'wasm', wasmPaths: WASM } });
+    const base = { lang: 'en', ocrVersion: 'PP-OCRv5' }, ortOptions = { backend: 'wasm', wasmPaths: WASM };
+    if (!noWorker && typeof Worker === 'function') {
+      try { const o = await m.PaddleOCR.create({ ...base, worker: { createWorker: makeWorker }, ortOptions }); engineMode = 'worker'; return o } catch (e) { noWorker = true }
+    }
+    engineMode = 'main';
+    return m.PaddleOCR.create({ ...base, ortOptions });
   })().catch(e => { engine = null; throw e });
 }
+const within = (p, ms) => Promise.race([p, new Promise((_, no) => setTimeout(() => no(new Error('The reader took too long.')), ms))]);
 export async function readPhoto(blob) {
-  const ocr = await loadEngine();
-  const [res] = await ocr.predict(blob);
-  return (res && res.items) || [];
+  for (let tries = 0; ; tries++) {
+    const ocr = await loadEngine();
+    try { const [res] = await within(ocr.predict(blob), 180000); return (res && res.items) || [] }
+    catch (e) {
+      // the background worker misbehaved: switch to the main page once and try again
+      if (engineMode === 'worker' && tries === 0) { noWorker = true; engine = null; try { ocr.dispose && ocr.dispose() } catch (x) { } continue }
+      throw e;
+    }
+  }
 }
 
 // ---------- the OCR gives words and boxes; put them back into lines ----------
@@ -53,7 +70,7 @@ export function findDate(lines, today = todayStr()) {
   return '';
 }
 const NOT_NAME = /receipt|invoice|welcome|thank|order|check\s*#|store\s*#|\btel\b|phone|customer|cashier|server|www\.|http|@|\.com|^\W*$/i;
-const titleCase = s => (s === s.toUpperCase() ? s.toLowerCase().replace(/(^|[\s'-])([a-z])/g, (_, a, b) => a + b.toUpperCase()) : s);
+const titleCase = s => (s === s.toUpperCase() ? s.toLowerCase().replace(/(^|[\s-]|(?<=\b[a-z]['’]))([a-z])/g, (_, a, b) => a + b.toUpperCase()) : s);
 export function findVendor(lines) {
   for (const { text } of lines.slice(0, 8)) {
     const t = text.replace(/^[^A-Za-z0-9]+|[^A-Za-z0-9.!)]+$/g, '').trim(), letters = (t.match(/[A-Za-z]/g) || []).length;
