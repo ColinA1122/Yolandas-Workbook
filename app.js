@@ -132,6 +132,34 @@ async function sendFile(name, text, type) {
   const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = name;
   document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
 }
+// all of a year's receipt photos in one zip, with an Excel list that says which photo goes with which expense
+let zipping = false;
+async function dlReceipts() {
+  if (zipping) return;
+  const y = ui.year, list = B.inYear(D.expense, y).filter(x => x.photo).sort(B.byDate);
+  if (!list.length) return toast(`There are no receipt photos for ${y} yet.`);
+  zipping = true; toast(`Gathering ${plural(list.length, 'photo')}… one moment.`);
+  try {
+    const files = [], names = {}, used = new Set(); let missing = 0;
+    for (const x of list) {
+      let img = null;
+      try { const s = await getDoc(ref('receipts', x.id)); img = s.exists() && s.data().img } catch (e) { throw new Error('offline') }
+      const m = typeof img === 'string' && img.match(/^data:image\/jpeg;base64,(.+)$/);
+      if (!m) { missing++; continue }
+      const bin = atob(m[1]), bytes = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      const base = `${x.date} ${(x.vendor || 'Receipt').replace(/[^\w -]/g, '').replace(/\s+/g, ' ').trim().slice(0, 30) || 'Receipt'} ${(+x.amount || 0).toFixed(2)}`;
+      let nm = base + '.jpg', n = 2; while (used.has(nm)) nm = `${base} (${n++}).jpg`;
+      used.add(nm); names[x.id] = nm; files.push({ name: 'receipts/' + nm, data: bytes });
+    }
+    if (!files.length) { zipping = false; return toast('The photos could not be found.') }
+    const logo = await XL.logoPng();
+    const xl = XL.buildXlsx({ biz: D.settings.biz || "Yolanda's Workbook", when: fdateY(today()), logo, sheets: B.entriesSheets(D, y, names) });
+    files.unshift({ name: `${fileBase()} ${y} expenses.xlsx`.replace(/\s+/g, ' '), data: xl });
+    await sendFile(`${fileBase()} ${y} receipt photos.zip`.replace(/\s+/g, ' '), XL.zip(files), 'application/zip');
+    toast(`${plural(files.length - 1, 'photo')} saved in one zip.${missing ? ` ${plural(missing, 'photo')} could not be found.` : ''}`);
+  } catch (e) { toast(e.message === 'offline' ? 'I could not get the photos. Check the internet connection.' : 'Something went wrong making the zip file.') }
+  zipping = false;
+}
 const XLSX_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 // branded Excel file: plum title band with the lotus, coral accent, banded rows
 async function sendXlsx(name, sheets) {
@@ -367,7 +395,8 @@ function expenseV() {
   ${search('Search store, vendor, notes', sel)}
   ${l.length ? `<div class="scroll${asTiles('expense')}"><table class="stack"><thead><tr><th>Date</th><th>Paid to</th><th>Category</th><th>Receipt</th><th class="num">Amount</th><th></th></tr></thead><tbody>
   ${l.map(x => `<tr><td>${fdate(x.date)}</td><td>${esc(x.vendor)}${x.billId ? ' ' + pill('Monthly') : ''}${x.bankId ? ' ' + pill('Bank') : ''}${x.note && x.note !== 'Monthly bill' ? `<div class="hint">${esc(x.note)}</div>` : ''}</td><td>${esc(B.catName(x.cat))}</td><td>${x.photo ? `<button class="rb" data-a="photo" data-id="${esc(x.id)}">See photo</button>` : x.receipt ? 'Kept' : `<button class="rb warn" data-edit="expense" data-id="${esc(x.id)}">Add photo</button>`}</td><td class="num">${money(x.amount)}</td>${ops('expense', x.id)}</tr>`).join('')}
-  </tbody><tfoot><tr><td colspan="4">${plural(l.length, 'expense')}</td><td class="num">${money(l.reduce((a, x) => a + (+x.amount || 0), 0))}</td><td></td></tr></tfoot></table></div>` : `<p class="empty">${ui.q || ui.cat || ui.flt ? 'No matches.' : 'No expenses recorded for this year yet.'}</p>`}`;
+  </tbody><tfoot><tr><td colspan="4">${plural(l.length, 'expense')}</td><td class="num">${money(l.reduce((a, x) => a + (+x.amount || 0), 0))}</td><td></td></tr></tfoot></table></div>` : `<p class="empty">${ui.q || ui.cat || ui.flt ? 'No matches.' : 'No expenses recorded for this year yet.'}</p>`}
+  ${D.expense.some(x => x.photo && x.date && x.date.startsWith(ui.year)) ? `<div class="tools" style="margin-top:16px"><button class="btn ghost" data-a="dlReceipts">Download all ${ui.year} receipt photos</button></div><p class="hint">One zip file with every photo, plus an Excel list showing which photo goes with which expense.</p>` : ''}`;
 }
 function nextBillDate(b) {
   const t = today(); let y = B.yearOf(t), m = B.monthOf(t) + 1;
@@ -449,7 +478,7 @@ function taxV() {
   </tbody></table></div>
   <div><div class="card"><div class="act"><span>Estimated self-employment tax</span><b class="num">${money(s.se)}</b></div><div class="act"><span>Estimated payments recorded</span><b class="num">${money(pays.reduce((a, p) => a + (+p.amount || 0), 0))}</b></div>
     <p class="hint">Self-employment tax is about 15.3% of 92.35% of profit. Income tax comes on top and depends on your whole return.</p></div>
-    <div class="tools" style="margin-top:16px"><button class="btn" data-a="dlEntries">Export all ${y} entries</button><button class="btn ghost" data-a="dlSummary">Export this summary</button></div><p class="hint">Excel files with your colors and logo. <button class="linkb" data-a="dlEntriesCsv">Plain CSV of all entries</button> · <button class="linkb" data-a="dlSummaryCsv">Plain CSV of the summary</button></p>
+    <div class="tools" style="margin-top:16px"><button class="btn" data-a="dlEntries">Export all ${y} entries</button><button class="btn ghost" data-a="dlSummary">Export this summary</button><button class="btn ghost" data-a="dlReceipts">Download receipt photos</button></div><p class="hint">Excel files with your colors and logo. <button class="linkb" data-a="dlEntriesCsv">Plain CSV of all entries</button> · <button class="linkb" data-a="dlSummaryCsv">Plain CSV of the summary</button></p>
     <p class="hint">Exports are spreadsheet (CSV) files that open in Excel, Numbers or Google Sheets. This is an organizer, not tax advice; have a tax professional review the return.</p></div></div>`;
 }
 
@@ -1232,6 +1261,7 @@ const A = {
   printRep: () => window.print(),
   xlsRep: () => { const r = reportData(); sendXlsx(`${fileBase()} ${r.title} ${r.sub.replace(/[^\w -]/g, '')}.xlsx`.replace(/\s+/g, ' ').slice(0, 120), [XL.reportSheet(r)]) },
   csvRep: () => { const r = reportData(); sendFile(`${fileBase()} ${r.title} ${r.sub.replace(/[^\w -]/g, '')}.csv`.slice(0, 120), B.toCsv([r.head, ...r.rows]), 'text/csv') },
+  dlReceipts,
   dlEntries: () => sendXlsx(`${fileBase()} ${ui.year} entries.xlsx`, B.entriesSheets(D, ui.year)),
   dlSummary: () => sendXlsx(`${fileBase()} ${ui.year} tax summary.xlsx`, [B.summarySheet(D, ui.year)]),
   dlEntriesCsv: () => sendFile(`${fileBase()} ${ui.year} entries.csv`, B.entriesCsv(D, ui.year), 'text/csv'),

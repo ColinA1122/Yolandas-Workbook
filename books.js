@@ -218,7 +218,7 @@ export function summaryCsv(D, y) {
 }
 
 // ---------- the same data as branded Excel sheets (see xlsx.js) ----------
-export function entriesSheets(D, y) {
+export function entriesSheets(D, y, photos) {
   const R = rate(D.settings, y), sub = `${y} (Jan 1, ${y} – Dec 31, ${y})`, f = x => r2(+x || 0);
   const inc = inYear(paidIncome(D.income), y).sort(byDate), exp = inYear(D.expense, y).sort(byDate), trip = inYear(D.trip, y).sort(byDate);
   return [
@@ -226,8 +226,8 @@ export function entriesSheets(D, y) {
       cols: [{ h: 'Date', type: 'date', w: 15 }, { h: 'Client', w: 24 }, { h: 'Service', w: 34 }, { h: 'Amount', type: 'money', w: 14 }, { h: 'Tip', type: 'money', w: 12 }, { h: 'Paid by', w: 16 }, { h: 'Notes', w: 34, wrap: 1 }],
       rows: inc.map(x => [x.date, x.client, x.service, f(x.amount), f(x.tip), x.method, x.note]) },
     { name: 'Expenses', title: `Expenses ${y}`, sub, filter: true, landscape: true, total: { sum: [4] },
-      cols: [{ h: 'Date', type: 'date', w: 15 }, { h: 'Paid to', w: 26 }, { h: 'Category', w: 32 }, { h: 'Schedule C line', w: 15 }, { h: 'Amount', type: 'money', w: 14 }, { h: 'Paid with', w: 16 }, { h: 'Receipt kept', w: 13 }, { h: 'Notes', w: 30, wrap: 1 }],
-      rows: exp.map(x => { const c = CAT[x.cat] || CAT.other; return [x.date, x.vendor, c[1], c[2], f(x.amount), x.method, x.receipt ? 'Yes' : 'No', x.note] }) },
+      cols: [{ h: 'Date', type: 'date', w: 15 }, { h: 'Paid to', w: 26 }, { h: 'Category', w: 32 }, { h: 'Schedule C line', w: 15 }, { h: 'Amount', type: 'money', w: 14 }, { h: 'Paid with', w: 16 }, { h: 'Receipt kept', w: 13 }, { h: 'Notes', w: 30, wrap: 1 }].concat(photos ? [{ h: 'Photo file (in the receipts folder)', w: 44 }] : []),
+      rows: exp.map(x => { const c = CAT[x.cat] || CAT.other; return [x.date, x.vendor, c[1], c[2], f(x.amount), x.method, x.receipt ? 'Yes' : 'No', x.note].concat(photos ? [photos[x.id] || ''] : []) }) },
     { name: 'Mileage', title: `Mileage ${y}`, sub: `${sub} · deducted at ${(R * 100).toFixed(1)}¢ a mile`, filter: true, total: { sum: [2, 3] },
       cols: [{ h: 'Date', type: 'date', w: 15 }, { h: 'Where and why', w: 42 }, { h: 'Miles', type: 'miles', w: 12 }, { h: 'Deduction', type: 'money', w: 14 }, { h: 'Notes', w: 30, wrap: 1 }],
       rows: trip.map(x => [x.date, x.purpose, +x.miles || 0, r2((+x.miles || 0) * R), x.note]) },
