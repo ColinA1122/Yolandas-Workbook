@@ -292,3 +292,10 @@ body:has(.tripbar) .rcbar{bottom:calc(168px + env(safe-area-inset-bottom))}
 body:has(.rcbar) .toast{bottom:calc(168px + env(safe-area-inset-bottom))}
 @media(min-width:761px){body:has(.rcbar) .toast{bottom:100px}}
 .rrow input[type=date]{padding:6px 4px 6px 8px;font-size:15px}
+
+/* ---- invoices ---- */
+.ivr{display:grid;grid-template-columns:minmax(0,1fr) 3.6em 5.4em 40px;gap:6px;margin-bottom:8px}
+.ivr input{min-height:46px;border:1px solid var(--line);background:var(--bg);border-radius:10px;padding:8px 8px;width:100%;min-width:0}
+.ivr .iD{padding-inline:12px}
+.ivt{display:flex;justify-content:space-between;align-items:center;margin:12px 0 2px;font-size:18px}.ivt b{font-family:var(--hf);font-size:22px}
+@media(max-width:760px){.ivr{grid-template-columns:4em minmax(0,1fr) 40px;padding-bottom:10px;border-bottom:1px solid var(--line)}.ivr .iD{grid-column:1/-1}}

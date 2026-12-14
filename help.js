@@ -28,6 +28,12 @@ export const FAQ = [
     a: 'Your books are saved online under your Google sign-in. Only the account that was set up for them can open them. Your bank, if you link it, is read-only: nothing can move money.' },
 
   // ---- sessions
+  { t: 'money', q: 'How do I email an invoice to a client?', k: 'invoice bill email send client charge pay owe',
+    a: 'Tap the big <b>+</b> and choose <b>Send an invoice</b> (or open <b>More &gt; Invoices</b>). Pick the client, tap the services (or type a line and a price), and tap <b>Send invoice</b>. It goes from your own Gmail with your name on it, and has a table of what the bill is for, the total, the due date, and how to pay you.<br>The first time, Google asks you to allow the app to send email.', go: 'newInvoice', goLabel: 'Send an invoice' },
+  { t: 'money', q: 'The client paid my invoice. What now?', k: 'invoice paid mark received money owe unpaid',
+    a: 'Open <b>Invoices</b> and tap <b>Mark paid</b> on it (or tap <b>Mark paid</b> under <b>Not paid yet</b> on the Dashboard). Choose the day the money came in and how they paid. Only then does it count as income. Until then it is listed as money you are still waiting for.', go: '#invoices', goLabel: 'Open Invoices' },
+  { t: 'money', q: 'I made a mistake on an invoice I already sent', k: 'invoice wrong fix edit change resend again correct delete',
+    a: 'Open <b>Invoices</b>, tap <b>Edit or send again</b>, fix the lines, and tap <b>Send again</b>. The client gets a new email with the corrected invoice and it keeps the same number. (Tell them to ignore the first one.) <b>Delete</b> removes it from your list but does not unsend the email.', go: '#invoices', goLabel: 'Open Invoices' },
   { t: 'money', q: 'How do I record a massage I gave?', k: 'session income client record add payment paid',
     a: 'Tap the big <b>+</b> and choose <b>Record a session</b>. Pick or type the client, choose the service (the price fills in), add a tip if there was one, choose how they paid, and tap Save.', go: 'new:income', goLabel: 'Record a session' },
   { t: 'money', q: 'A client tipped me. Where does the tip go?', k: 'tip gratuity',
