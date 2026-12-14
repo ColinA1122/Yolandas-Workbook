@@ -33,7 +33,7 @@ for (const k of KINDS) D[k] = [];
 // tiles or list, remembered per page on this device
 const LAY_DEFAULT = { income: 'list', clients: 'list', expense: 'list', bills: 'list', trip: 'list', invoices: 'tile', gifts: 'tile', tax: 'tile' };
 function loadLay() { try { return { ...LAY_DEFAULT, ...JSON.parse(localStorage.getItem('wb_layout') || '{}') } } catch (e) { return { ...LAY_DEFAULT } } }
-const ui = { view: 'home', arg: '', year: new Date().getFullYear(), q: '', cat: '', flt: '', lay: loadLay(), incMode: 'list', expMode: 'list', bankTab: 'review', rep: 'pl', period: 'year', from: '', to: '', loaded: new Set(), user: null };
+const ui = { view: 'home', arg: '', year: new Date().getFullYear(), pkgM: '', q: '', cat: '', flt: '', lay: loadLay(), incMode: 'list', expMode: 'list', bankTab: 'review', rep: 'pl', period: 'year', from: '', to: '', loaded: new Set(), user: null };
 let bankPriv = null; // { access, accounts, lastSync, since } — the SimpleFIN link, kept out of backups
 const meta = {};
 
@@ -132,13 +132,17 @@ async function sendFile(name, text, type) {
   const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = name;
   document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
 }
-// all of a year's receipt photos in one zip, with an Excel list that says which photo goes with which expense
+// the tax package: one zip with an Excel file (summary, expenses, income, mileage) and the receipt photos.
+// month '' = the whole year, otherwise '01'..'12'. The expenses sheet says which photo goes with which expense.
+const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 let zipping = false;
-async function dlReceipts() {
+async function dlPackage(month) {
   if (zipping) return;
-  const y = ui.year, list = B.inYear(D.expense, y).filter(x => x.photo).sort(B.byDate);
-  if (!list.length) return toast(`There are no receipt photos for ${y} yet.`);
-  zipping = true; toast(`Gathering ${plural(list.length, 'photo')}… one moment.`);
+  const y = ui.year, mm = month || '', pre = mm ? `${y}-${mm}` : String(y), label = mm ? `${MONTH_NAMES[+mm - 1]} ${y}` : String(y);
+  const inP = l => l.filter(x => String(x.date || '').startsWith(pre));
+  const DD = { ...D, income: inP(D.income), expense: inP(D.expense), trip: inP(D.trip) };
+  const list = DD.expense.filter(x => x.photo).sort(B.byDate);
+  zipping = true; toast(list.length ? `Putting it together… ${plural(list.length, 'photo')}, one moment.` : 'Putting it together…');
   try {
     const files = [], names = {}, used = new Set(); let missing = 0;
     for (const x of list) {
@@ -151,13 +155,14 @@ async function dlReceipts() {
       let nm = base + '.jpg', n = 2; while (used.has(nm)) nm = `${base} (${n++}).jpg`;
       used.add(nm); names[x.id] = nm; files.push({ name: 'receipts/' + nm, data: bytes });
     }
-    if (!files.length) { zipping = false; return toast('The photos could not be found.') }
     const logo = await XL.logoPng();
-    const xl = XL.buildXlsx({ biz: D.settings.biz || "Yolanda's Workbook", when: fdateY(today()), logo, sheets: B.entriesSheets(D, y, names) });
-    files.unshift({ name: `${fileBase()} ${y} expenses.xlsx`.replace(/\s+/g, ' '), data: xl });
-    await sendFile(`${fileBase()} ${y} receipt photos.zip`.replace(/\s+/g, ' '), XL.zip(files), 'application/zip');
-    toast(`${plural(files.length - 1, 'photo')} saved in one zip.${missing ? ` ${plural(missing, 'photo')} could not be found.` : ''}`);
-  } catch (e) { toast(e.message === 'offline' ? 'I could not get the photos. Check the internet connection.' : 'Something went wrong making the zip file.') }
+    const xl = XL.buildXlsx({ biz: D.settings.biz || "Yolanda's Workbook", when: fdateY(today()), logo, sheets: [B.summarySheet(DD, y, label), ...B.entriesSheets(DD, y, names, label)] });
+    const base = `${fileBase()} ${label} tax package`.replace(/\s+/g, ' ');
+    if (!files.length) { await sendFile(base + '.xlsx', xl, XLSX_TYPE); toast(list.length ? 'The photos could not be found, so I saved just the spreadsheet.' : 'There are no receipt photos for that time, so I saved just the spreadsheet.'); zipping = false; return }
+    files.unshift({ name: base + '.xlsx', data: xl });
+    await sendFile(base + '.zip', XL.zip(files), 'application/zip');
+    toast(`Saved: the spreadsheet and ${plural(files.length - 1, 'receipt photo')}.${missing ? ` ${plural(missing, 'photo')} could not be found.` : ''}`);
+  } catch (e) { toast(e.message === 'offline' ? 'I could not get the photos. Check the internet connection.' : 'Something went wrong making the file.') }
   zipping = false;
 }
 const XLSX_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
@@ -396,7 +401,7 @@ function expenseV() {
   ${l.length ? `<div class="scroll${asTiles('expense')}"><table class="stack"><thead><tr><th>Date</th><th>Paid to</th><th>Category</th><th>Receipt</th><th class="num">Amount</th><th></th></tr></thead><tbody>
   ${l.map(x => `<tr><td>${fdate(x.date)}</td><td>${esc(x.vendor)}${x.billId ? ' ' + pill('Monthly') : ''}${x.bankId ? ' ' + pill('Bank') : ''}${x.note && x.note !== 'Monthly bill' ? `<div class="hint">${esc(x.note)}</div>` : ''}</td><td>${esc(B.catName(x.cat))}</td><td>${x.photo ? `<button class="rb" data-a="photo" data-id="${esc(x.id)}">See photo</button>` : x.receipt ? 'Kept' : `<button class="rb warn" data-edit="expense" data-id="${esc(x.id)}">Add photo</button>`}</td><td class="num">${money(x.amount)}</td>${ops('expense', x.id)}</tr>`).join('')}
   </tbody><tfoot><tr><td colspan="4">${plural(l.length, 'expense')}</td><td class="num">${money(l.reduce((a, x) => a + (+x.amount || 0), 0))}</td><td></td></tr></tfoot></table></div>` : `<p class="empty">${ui.q || ui.cat || ui.flt ? 'No matches.' : 'No expenses recorded for this year yet.'}</p>`}
-  ${D.expense.some(x => x.photo && x.date && x.date.startsWith(ui.year)) ? `<div class="tools" style="margin-top:16px"><button class="btn ghost" data-a="dlReceipts">Download all ${ui.year} receipt photos</button></div><p class="hint">One zip file with every photo, plus an Excel list showing which photo goes with which expense.</p>` : ''}`;
+  ${D.expense.some(x => x.photo && x.date && x.date.startsWith(ui.year)) ? `<div class="tools" style="margin-top:16px"><button class="btn ghost" data-a="dlReceipts">Download all ${ui.year} receipt photos</button></div><p class="hint">One zip file with every photo, plus an Excel list showing which photo goes with which expense. For one month, use the Taxes page.</p>` : ''}`;
 }
 function nextBillDate(b) {
   const t = today(); let y = B.yearOf(t), m = B.monthOf(t) + 1;
@@ -478,7 +483,7 @@ function taxV() {
   </tbody></table></div>
   <div><div class="card"><div class="act"><span>Estimated self-employment tax</span><b class="num">${money(s.se)}</b></div><div class="act"><span>Estimated payments recorded</span><b class="num">${money(pays.reduce((a, p) => a + (+p.amount || 0), 0))}</b></div>
     <p class="hint">Self-employment tax is about 15.3% of 92.35% of profit. Income tax comes on top and depends on your whole return.</p></div>
-    <div class="tools" style="margin-top:16px"><button class="btn" data-a="dlEntries">Export all ${y} entries</button><button class="btn ghost" data-a="dlSummary">Export this summary</button><button class="btn ghost" data-a="dlReceipts">Download receipt photos</button></div><p class="hint">Excel files with your colors and logo. <button class="linkb" data-a="dlEntriesCsv">Plain CSV of all entries</button> · <button class="linkb" data-a="dlSummaryCsv">Plain CSV of the summary</button></p>
+    <div class="card pkg"><h3 style="margin:0 0 4px">Tax package</h3><p class="hint" style="margin:0 0 12px">One file with your summary, expenses, income, mileage and receipt photos. Send it to your accountant.</p><div class="tools" style="margin:0"><select id="pkgM" aria-label="Which months">${['<option value="">All of ' + y + '</option>', ...MONTH_NAMES.map((n, i) => `<option value="${String(i + 1).padStart(2, '0')}"${ui.pkgM === String(i + 1).padStart(2, '0') ? ' selected' : ''}>${n}</option>`)].join('')}</select><button class="btn" data-a="dlPackage">Download tax package</button></div></div><p class="hint">Plain spreadsheets instead: <button class="linkb" data-a="dlEntriesCsv">Plain CSV of all entries</button> · <button class="linkb" data-a="dlSummaryCsv">Plain CSV of the summary</button></p>
     <p class="hint">Exports are spreadsheet (CSV) files that open in Excel, Numbers or Google Sheets. This is an organizer, not tax advice; have a tax professional review the return.</p></div></div>`;
 }
 
@@ -1261,7 +1266,8 @@ const A = {
   printRep: () => window.print(),
   xlsRep: () => { const r = reportData(); sendXlsx(`${fileBase()} ${r.title} ${r.sub.replace(/[^\w -]/g, '')}.xlsx`.replace(/\s+/g, ' ').slice(0, 120), [XL.reportSheet(r)]) },
   csvRep: () => { const r = reportData(); sendFile(`${fileBase()} ${r.title} ${r.sub.replace(/[^\w -]/g, '')}.csv`.slice(0, 120), B.toCsv([r.head, ...r.rows]), 'text/csv') },
-  dlReceipts,
+  dlReceipts: () => dlPackage(''),
+  dlPackage: () => dlPackage(ui.pkgM),
   dlEntries: () => sendXlsx(`${fileBase()} ${ui.year} entries.xlsx`, B.entriesSheets(D, ui.year)),
   dlSummary: () => sendXlsx(`${fileBase()} ${ui.year} tax summary.xlsx`, [B.summarySheet(D, ui.year)]),
   dlEntriesCsv: () => sendFile(`${fileBase()} ${ui.year} entries.csv`, B.entriesCsv(D, ui.year), 'text/csv'),
@@ -1308,6 +1314,7 @@ document.addEventListener('input', e => { if (e.target.id === 'q') { ui.q = e.ta
 document.addEventListener('change', e => {
   const t = e.target, id = t.id;
   if (id === 'catF') { ui.cat = t.value; render() }
+  else if (id === 'pkgM') ui.pkgM = t.value
   else if (id === 'nrF') { ui.flt = t.checked ? 'noreceipt' : ''; render() }
   else if (id === 'yearSel') { ui.year = parseInt(t.value, 10); render() }
   else if (id === 'perSel') { ui.period = t.value; render() }

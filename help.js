@@ -101,9 +101,9 @@ export const FAQ = [
   { t: 'tax', q: 'How do I record a tax payment I made?', k: 'estimated payment paid irs quarterly record',
     a: 'On <b>Taxes</b>, tap <b>Record a payment</b> under the quarter you paid. Pay the IRS itself at irs.gov/payments (your state may want a payment too).', go: '#tax', goLabel: 'Open Taxes' },
   { t: 'tax', q: 'What do I give my accountant at tax time?', k: 'accountant schedule c export excel pdf summary tax time year end give',
-    a: 'Go to <b>Taxes</b> and scroll to <b>Year summary for your tax return</b>. Tap <b>Export to Excel</b> (or <b>Print or save as PDF</b>) and send it to your accountant. For all your entries in one file, use the <b>Export all</b> button.', go: '#tax', goLabel: 'Open Taxes' },
-  { t: 'tax', q: 'How do I download all my receipt photos?', k: 'receipt photos download export zip save all pictures images accountant backup',
-    a: 'Open <b>Expenses</b> and tap <b>Download all receipt photos</b> at the bottom (it is also on the <b>Taxes</b> page). You get one zip file with every photo for the year, plus an Excel list of your expenses. The list has a column that says which photo belongs to which expense. The photo names also start with the date and store. On an iPhone, choose <b>Save to Files</b>.', go: '#expense', goLabel: 'Open Expenses' },
+    a: 'Go to <b>Taxes</b> and scroll to <b>Year summary for your tax return</b>. Tap <b>Download tax package</b> in the <b>Tax package</b> box and send the file to your accountant. It has the summary, your expenses and the receipt photos.', go: '#tax', goLabel: 'Open Taxes' },
+  { t: 'tax', q: 'How do I download all my receipt photos and expenses?', k: 'receipt photos download export zip save all pictures images accountant backup tax package month',
+    a: 'Open <b>Taxes</b> and find the <b>Tax package</b> box. Pick <b>All of the year</b> or a single month, then tap <b>Download tax package</b>. You get one zip file with an Excel file (your summary, expenses, income and mileage) and a folder of your receipt photos. In the Expenses sheet, the <b>Photo file</b> column says which photo belongs to which expense. On an iPhone, choose <b>Save to Files</b>.', go: '#tax', goLabel: 'Open Taxes' },
   { t: 'tax', q: 'How do I print or save a report?', k: 'report print pdf excel export profit loss',
     a: 'Open <b>Reports</b>, pick the report and the dates, then tap <b>Export to Excel</b> or <b>Print or save as PDF</b>. On an iPhone the Excel file opens in Files, Numbers or the Excel app.', go: '#reports', goLabel: 'Open Reports' },
 
