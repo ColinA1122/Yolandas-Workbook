@@ -299,3 +299,25 @@ body:has(.rcbar) .toast{bottom:calc(168px + env(safe-area-inset-bottom))}
 .ivr .iD{padding-inline:12px}
 .ivt{display:flex;justify-content:space-between;align-items:center;margin:12px 0 2px;font-size:18px}.ivt b{font-family:var(--hf);font-size:22px}
 @media(max-width:760px){.ivr{grid-template-columns:4em minmax(0,1fr) 40px;padding-bottom:10px;border-bottom:1px solid var(--line)}.ivr .iD{grid-column:1/-1}}
+
+/* ---- tiles or list ---- */
+.pact{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;justify-content:flex-end}.pact .seg,.pact .acts2,.pact .hero{margin:0}
+.seg.lay button{display:inline-flex;align-items:center;gap:6px;padding:8px 12px}.seg.lay svg{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+/* a table drawn as tiles: every row becomes a card */
+.scroll.asTiles{background:none;border:0;box-shadow:none}
+.asTiles table{display:block}.asTiles thead{display:none}
+.asTiles tbody{display:grid;grid-template-columns:repeat(auto-fill,minmax(270px,1fr));gap:14px}
+.asTiles tbody tr{display:grid;align-content:start;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 16px;box-shadow:var(--shadow)}
+.asTiles tbody tr:hover{background:var(--card)}
+.asTiles td{display:flow-root;border:0;padding:3px 0 3px 7.5em;text-align:start}
+.asTiles td::before{content:attr(data-l);float:inline-start;width:7em;margin-inline-start:-7.5em;color:var(--mut);white-space:normal}
+.asTiles td:empty{display:none}.asTiles td.ops{padding-top:8px;padding-left:0}.asTiles td.ops::before{content:none}
+.asTiles td.num{text-align:start}
+.scroll.asTiles tr>:first-child,.scroll.asTiles tr>:last-child{padding-left:7.5em;padding-right:0}.scroll.asTiles tr>.ops:last-child{padding-left:0}
+.asTiles tfoot{display:block;margin-top:12px}.asTiles tfoot tr{display:flex;flex-wrap:wrap;gap:4px 18px;background:none;border:0;box-shadow:none;padding:0}
+.asTiles tfoot td{padding:0!important}.asTiles tfoot td::before{content:none}
+/* cards drawn as a list: one slim row each */
+.qgrid.asList{grid-template-columns:1fr;gap:8px}
+.qgrid.asList>.card{display:flex;flex-wrap:wrap;align-items:center;gap:4px 18px;padding:10px 16px}
+.qgrid.asList>.card>.qh{flex:1 1 220px}.qgrid.asList>.card>.hint{flex:2 1 260px;margin:0}.qgrid.asList>.card>.act{flex:1 1 170px}
+.qgrid.asList>.card>.bact{flex:0 0 auto;margin:0}.qgrid.asList>.card>.btn{margin:0;flex:0 0 auto}

@@ -1,5 +1,5 @@
 // Yolanda's Workbook service worker: lets the app open offline and install on a phone or computer.
-const V = 'workbook-v15';
+const V = 'workbook-v16';
 const SHELL = ['./', './index.html', './styles.css', './app.js', './books.js', './bank.js', './giftcard.js', './receipt.js', './drive.js', './xlsx.js', './help.js', './batch.js', './invoice.js', './config.js', './manifest.webmanifest', './icon.svg', './icon-180.png', './icon-192.png', './icon-512.png'];
 
 self.addEventListener('install', e => {

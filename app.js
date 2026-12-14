@@ -30,7 +30,10 @@ const KINDS = ['income', 'expense', 'trip', 'clients', 'bills', 'taxpay', 'gifts
 // ---------- state ----------
 const D = { settings: { biz: '', setAside: 25, rates: {}, services: [], rules: {} } };
 for (const k of KINDS) D[k] = [];
-const ui = { view: 'home', arg: '', year: new Date().getFullYear(), q: '', cat: '', flt: '', incMode: 'list', expMode: 'list', bankTab: 'review', rep: 'pl', period: 'year', from: '', to: '', loaded: new Set(), user: null };
+// tiles or list, remembered per page on this device
+const LAY_DEFAULT = { income: 'list', clients: 'list', expense: 'list', bills: 'list', trip: 'list', invoices: 'tile', gifts: 'tile', tax: 'tile' };
+function loadLay() { try { return { ...LAY_DEFAULT, ...JSON.parse(localStorage.getItem('wb_layout') || '{}') } } catch (e) { return { ...LAY_DEFAULT } } }
+const ui = { view: 'home', arg: '', year: new Date().getFullYear(), q: '', cat: '', flt: '', lay: loadLay(), incMode: 'list', expMode: 'list', bankTab: 'review', rep: 'pl', period: 'year', from: '', to: '', loaded: new Set(), user: null };
 let bankPriv = null; // { access, accounts, lastSync, since } — the SimpleFIN link, kept out of backups
 const meta = {};
 
@@ -252,7 +255,9 @@ function render() {
 let refocus = false;
 
 // page title with its main action at the top right
-const head = (title, action = '') => `<div class="phead"><h2>${title}</h2>${action}</div>`;
+const layBtn = p => `<div class="seg lay" role="group" aria-label="How to show this page"><button type="button" data-a="lay" data-p="${p}" data-m="tile" aria-pressed="${ui.lay[p] === 'tile'}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z"/></svg>Tiles</button><button type="button" data-a="lay" data-p="${p}" data-m="list" aria-pressed="${ui.lay[p] !== 'tile'}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg>List</button></div>`;
+const head = (title, action = '', lay = '') => `<div class="phead"><h2>${title}</h2>${lay ? `<div class="pact">${action}${layBtn(lay)}</div>` : action}</div>`;
+const asTiles = p => ui.lay[p] === 'tile' ? ' asTiles' : '', asList = p => ui.lay[p] === 'list' ? ' asList' : '';
 const pill = (txt, cls = '') => `<span class="pill ${cls}">${esc(txt)}</span>`;
 const seg = (act, cur, opts) => `<div class="seg" role="group">${opts.map(([v, l]) => `<button type="button" data-a="${act}" data-m="${v}" aria-pressed="${cur === v}">${l}</button>`).join('')}</div>`;
 
@@ -295,8 +300,7 @@ function home() {
   <div class="grid2"><section class="card"><h3>Spending</h3>
     ${cats.length ? cats.map(c => `<div class="hb"><span>${esc(B.catShort(c.cat))}</span><span class="hbt"><i style="width:${c.amt / cmax * 100}%"></i></span><b>${money(c.amt)}</b></div>`).join('') : '<p class="empty">No expenses recorded for this year yet.</p>'}</section>
   <section class="card"><h3>Recent activity</h3>
-    ${all.length ? all.map(a => `<div class="act"><div><div>${esc(a.w)}</div><div class="w">${fdate(a.d)} · ${esc(a.s)}</div></div><div class="a ${a.k > 0 ? 'pos' : a.k < 0 ? 'neg' : ''}">${a.a == null ? '' : (a.k > 0 ? '+' : '−') + money(a.a)}</div></div>`).join('') : '<p class="empty">Nothing recorded for this year yet. Tap + to add your first session or expense.</p>'}</section></div>
-  <div class="note">Tip: record each session the day it happens. Card fees from Square or similar apps count as an expense.</div>`;
+    ${all.length ? all.map(a => `<div class="act"><div><div>${esc(a.w)}</div><div class="w">${fdate(a.d)} · ${esc(a.s)}</div></div><div class="a ${a.k > 0 ? 'pos' : a.k < 0 ? 'neg' : ''}">${a.a == null ? '' : (a.k > 0 ? '+' : '−') + money(a.a)}</div></div>`).join('') : '<p class="empty">Nothing recorded for this year yet. Tap + to add your first session or expense.</p>'}</section></div>`;
 }
 
 const ops = (k, id) => `<td class="ops"><button class="rb" data-edit="${k}" data-id="${esc(id)}">Edit</button> <button class="rb del" data-del="${k}" data-id="${esc(id)}">Delete</button></td>`;
@@ -309,20 +313,20 @@ function incomeV() {
   if (ui.incMode === 'clients') {
     const all = B.clients(D), cl = all.filter(c => !ui.q || c.name.toLowerCase().includes(ui.q.toLowerCase()));
     const away = all.filter(c => c.visits >= 2 && c.last && B.daysBetween(c.last, today()) > 60).slice(0, 8);
-    return `${head('Clients', '<button class="btn cta" data-a="newClient">+ Add a client</button>')}<p class="lead">Everyone you've seen, most recent first. Tap a name for their history and contact details.</p>${sg}
+    return `${head('Clients', '<button class="btn cta" data-a="newClient">+ Add a client</button>', 'clients')}<p class="lead">Everyone you've seen, most recent first. Tap a name for their history and contact details.</p>${sg}
     ${away.length ? `<div class="note" style="margin:0 0 16px"><b>Haven’t been in for a while:</b> ${away.map(c => `<a href="#client:${esc(c.key)}">${esc(c.name)}</a> (${fdate(c.last)})`).join(', ')}</div>` : ''}
     ${search('Search clients')}
-    ${cl.length ? `<div class="scroll"><table class="stack"><thead><tr><th>Client</th><th>Last visit</th><th class="num">Visits</th><th class="num">Total paid</th><th></th></tr></thead><tbody>
+    ${cl.length ? `<div class="scroll${asTiles('clients')}"><table class="stack"><thead><tr><th>Client</th><th>Last visit</th><th class="num">Visits</th><th class="num">Total paid</th><th></th></tr></thead><tbody>
     ${cl.map(c => `<tr><td><a href="#client:${esc(c.key)}" class="cl">${esc(c.name)}</a>${c.owed ? ` ${pill('Owes ' + money(c.owed), 'warn')}` : ''}</td><td>${c.last ? fdateY(c.last) : '—'}</td><td class="num">${c.visits}</td><td class="num">${money(c.total)}</td><td class="ops"><button class="rb" data-a="bookAgain" data-c="${esc(c.name)}">Record a session</button></td></tr>`).join('')}</tbody></table></div>`
       : `<p class="empty">${ui.q ? 'No matches.' : 'Clients appear here once you record sessions.'}</p>`}`;
   }
   const unpaid = D.income.filter(x => !B.isPaid(x)).sort(B.byDate);
   const l = B.inYear(B.paidIncome(D.income), ui.year).filter(x => match(x, ['client', 'service', 'method', 'note'])).sort(B.byDate).reverse();
   const tips = l.reduce((a, x) => a + (+x.tip || 0), 0), tot = l.reduce((a, x) => a + B.incAmt(x), 0);
-  return `${head('Sessions &amp; income', '<button class="btn cta" data-new="income">+ Record a session</button>')}<p class="lead">Every payment you received in ${ui.year}. Tips count as income too.</p>${sg}
+  return `${head('Sessions &amp; income', '<button class="btn cta" data-new="income">+ Record a session</button>', 'income')}<p class="lead">Every payment you received in ${ui.year}. Tips count as income too.</p>${sg}
   ${unpaid.length ? `<section class="card warnbox"><h3>Not paid yet</h3>${unpaid.map(x => `<div class="act"><div><div>${esc(x.client || 'Client')} · ${money(x.amount)}</div><div class="w">${fdate(x.svcDate || x.date)} · ${esc(x.service)} · ${B.daysBetween(x.svcDate || x.date, today())} days ago</div></div><div class="ops"><button class="rb" data-a="markPaid" data-id="${esc(x.id)}">Mark paid</button> <button class="rb" data-edit="income" data-id="${esc(x.id)}">Edit</button></div></div>`).join('')}</section>` : ''}
   ${search('Search clients, services, notes')}
-  ${l.length ? `<div class="scroll"><table class="stack"><thead><tr><th>Date</th><th>Client</th><th>Service</th><th>Paid by</th><th class="num">Amount</th><th class="num">Tip</th><th></th></tr></thead><tbody>
+  ${l.length ? `<div class="scroll${asTiles('income')}"><table class="stack"><thead><tr><th>Date</th><th>Client</th><th>Service</th><th>Paid by</th><th class="num">Amount</th><th class="num">Tip</th><th></th></tr></thead><tbody>
   ${l.map(x => `<tr><td>${fdate(x.date)}</td><td>${x.client ? `<a class="cl" href="#client:${esc(B.clientKey(x.client))}">${esc(x.client)}</a>` : ''}</td><td>${esc(x.service)}${x.note ? `<div class="hint">${esc(x.note)}</div>` : ''}</td><td>${esc(x.method)}</td><td class="num">${money(x.amount)}</td><td class="num">${x.tip ? money(x.tip) : ''}</td>${ops('income', x.id)}</tr>`).join('')}
   </tbody><tfoot><tr><td colspan="4">${plural(l.length, 'payment')} · total ${money(tot)}</td><td></td><td class="num">${money(tips)}</td><td></td></tr></tfoot></table></div>` : `<p class="empty">${ui.q ? 'No matches.' : 'No paid sessions recorded for this year yet.'}</p>`}`;
 }
@@ -349,19 +353,19 @@ function expenseV() {
   if (ui.expMode === 'bills') {
     const bl = [...D.bills].sort((a, b) => (b.active ? 1 : 0) - (a.active ? 1 : 0) || String(a.vendor).localeCompare(b.vendor));
     const monthly = bl.filter(b => b.active).reduce((s, b) => s + (+b.amount || 0), 0);
-    return `${head('Monthly bills', '<button class="btn cta" data-a="newBill">+ Add a monthly bill</button>')}<p class="lead">Bills that are the same every month, like rent or insurance. Each one adds itself to your expenses on its day, so you don't have to.</p>${sg}
+    return `${head('Monthly bills', '<button class="btn cta" data-a="newBill">+ Add a monthly bill</button>', 'bills')}<p class="lead">Bills that are the same every month, like rent or insurance. Each one adds itself to your expenses on its day, so you don't have to.</p>${sg}
     ${bl.length ? `<div class="tools"><span class="hint">${money(monthly)} a month in total</span></div>` : ''}
-    ${bl.length ? `<div class="scroll"><table class="stack"><thead><tr><th>Bill</th><th>Category</th><th>Day</th><th>Next</th><th class="num">Amount</th><th></th></tr></thead><tbody>
+    ${bl.length ? `<div class="scroll${asTiles('bills')}"><table class="stack"><thead><tr><th>Bill</th><th>Category</th><th>Day</th><th>Next</th><th class="num">Amount</th><th></th></tr></thead><tbody>
     ${bl.map(b => { const nx = nextBillDate(b); return `<tr><td>${esc(b.vendor)} ${b.active ? '' : pill('Paused')}</td><td>${esc(B.catShort(b.cat))}</td><td>${b.day}${['st', 'nd', 'rd'][((+b.day + 90) % 100 - 10) % 10 - 1] || 'th'} of the month</td><td>${b.active && nx ? fdate(nx) : '—'}</td><td class="num">${money(b.amount)}</td><td class="ops"><button class="rb" data-a="editBill" data-id="${esc(b.id)}">Edit</button> <button class="rb del" data-del="bills" data-id="${esc(b.id)}">Delete</button></td></tr>` }).join('')}</tbody></table></div>`
       : '<p class="empty">No monthly bills yet. Add your studio rent, insurance or booking app here.</p>'}`;
   }
   const l = B.inYear(D.expense, ui.year).filter(x => match(x, ['vendor', 'note', 'method']) && (!ui.cat || x.cat === ui.cat) && (ui.flt !== 'noreceipt' || !x.receipt)).sort(B.byDate).reverse();
   const by = B.spendingByCat(D, `${ui.year}-01-01`, `${ui.year}-12-31`);
   const sel = `<select id="catF" aria-label="Category"><option value="">All categories</option>${B.CATS.map(c => `<option value="${c[0]}"${ui.cat === c[0] ? ' selected' : ''}>${esc(c[1])}</option>`).join('')}</select><label class="ck"><input type="checkbox" id="nrF"${ui.flt === 'noreceipt' ? ' checked' : ''}> Missing receipt only</label>`;
-  return `${head('Expenses', `<div class="acts2"><button class="btn cta" data-a="batchPick"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg> Scan receipts</button><button class="btn ghost" data-new="expense">+ Add an expense</button></div>`)}<p class="lead">What you spent on the business in ${ui.year}, sorted into the categories your tax return uses.</p>${sg}
+  return `${head('Expenses', `<div class="acts2"><button class="btn cta" data-a="batchPick"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg> Scan receipts</button><button class="btn ghost" data-new="expense">+ Add an expense</button></div>`, 'expense')}<p class="lead">What you spent on the business in ${ui.year}, sorted into the categories your tax return uses.</p>${sg}
   <div class="chips">${by.map(c => `<button class="chip" data-a="catChip" data-c="${c.cat}">${esc(B.catShort(c.cat))}<b>${money(c.amt)}</b></button>`).join('')}</div>
   ${search('Search store, vendor, notes', sel)}
-  ${l.length ? `<div class="scroll"><table class="stack"><thead><tr><th>Date</th><th>Paid to</th><th>Category</th><th>Receipt</th><th class="num">Amount</th><th></th></tr></thead><tbody>
+  ${l.length ? `<div class="scroll${asTiles('expense')}"><table class="stack"><thead><tr><th>Date</th><th>Paid to</th><th>Category</th><th>Receipt</th><th class="num">Amount</th><th></th></tr></thead><tbody>
   ${l.map(x => `<tr><td>${fdate(x.date)}</td><td>${esc(x.vendor)}${x.billId ? ' ' + pill('Monthly') : ''}${x.bankId ? ' ' + pill('Bank') : ''}${x.note && x.note !== 'Monthly bill' ? `<div class="hint">${esc(x.note)}</div>` : ''}</td><td>${esc(B.catName(x.cat))}</td><td>${x.photo ? `<button class="rb" data-a="photo" data-id="${esc(x.id)}">See photo</button>` : x.receipt ? 'Kept' : `<button class="rb warn" data-edit="expense" data-id="${esc(x.id)}">Add photo</button>`}</td><td class="num">${money(x.amount)}</td>${ops('expense', x.id)}</tr>`).join('')}
   </tbody><tfoot><tr><td colspan="4">${plural(l.length, 'expense')}</td><td class="num">${money(l.reduce((a, x) => a + (+x.amount || 0), 0))}</td><td></td></tr></tfoot></table></div>` : `<p class="empty">${ui.q || ui.cat || ui.flt ? 'No matches.' : 'No expenses recorded for this year yet.'}</p>`}`;
 }
@@ -417,13 +421,12 @@ function bankCard(t, s) {
 function tripV() {
   const r = B.rate(D.settings, ui.year), l = B.inYear(D.trip, ui.year).filter(x => match(x, ['purpose', 'note'])).sort(B.byDate).reverse(), mi = l.reduce((a, x) => a + (+x.miles || 0), 0);
   const fav = B.frequentTrips(D);
-  return `${head('Mileage', `<div class="acts2"><button class="btn cta" data-a="startTrip"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 16V11l2-5h10l2 5v5M3 16h18M7 19v-3M17 19v-3"/><circle cx="8" cy="13" r=".6"/><circle cx="16" cy="13" r=".6"/></svg> Log a business trip (counts the miles)</button></div>`)}${waitingTrips()}<p class="lead">Business driving in ${ui.year}: trips to clients' homes, events, supply runs and classes. Deducted at ${(r * 100).toFixed(1)}¢ a mile, the IRS standard rate (you can change it in Settings).</p>
+  return `${head('Mileage', `<div class="acts2"><button class="btn cta" data-a="startTrip"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 16V11l2-5h10l2 5v5M3 16h18M7 19v-3M17 19v-3"/><circle cx="8" cy="13" r=".6"/><circle cx="16" cy="13" r=".6"/></svg> Log a business trip (counts the miles)</button></div>`, 'trip')}${waitingTrips()}<p class="lead">Business driving in ${ui.year}: trips to clients' homes, events, supply runs and classes. Deducted at ${(r * 100).toFixed(1)}¢ a mile, the IRS standard rate (you can change it in Settings).</p>
   ${fav.length ? `<h3>Log a usual trip for today</h3><div class="chips">${fav.map((f, i) => `<button class="chip big" data-a="quickTrip" data-i="${i}">${esc(f.purpose)}<b>${f.miles} mi</b></button>`).join('')}</div>` : ''}
   ${search('Search trips')}
-  ${l.length ? `<div class="scroll"><table class="stack"><thead><tr><th>Date</th><th>Where and why</th><th class="num">Miles</th><th class="num">Deduction</th><th></th></tr></thead><tbody>
+  ${l.length ? `<div class="scroll${asTiles('trip')}"><table class="stack"><thead><tr><th>Date</th><th>Where and why</th><th class="num">Miles</th><th class="num">Deduction</th><th></th></tr></thead><tbody>
   ${l.map(x => `<tr><td>${fdate(x.date)}</td><td>${esc(x.purpose)}${x.note ? `<div class="hint">${esc(x.note)}</div>` : ''}</td><td class="num">${(+x.miles || 0).toLocaleString()}</td><td class="num">${money((+x.miles || 0) * r)}</td>${ops('trip', x.id)}</tr>`).join('')}
-  </tbody><tfoot><tr><td colspan="2">${plural(l.length, 'trip')}</td><td class="num">${B.r2(mi).toLocaleString()}</td><td class="num">${money(mi * r)}</td><td></td></tr></tfoot></table></div>` : `<p class="empty">${ui.q ? 'No matches.' : 'No trips logged yet. Driving from home to a client counts; a regular commute to the same studio usually does not.'}</p>`}
-  <div class="note">The IRS expects a record made at the time: date, where you went, why, and the miles. Logging each trip here is that record. Gas and car repairs are already covered by this deduction, so don't add them as expenses.</div>`;
+  </tbody><tfoot><tr><td colspan="2">${plural(l.length, 'trip')}</td><td class="num">${B.r2(mi).toLocaleString()}</td><td class="num">${money(mi * r)}</td><td></td></tr></tfoot></table></div>` : `<p class="empty">${ui.q ? 'No matches.' : 'No trips logged yet. Driving from home to a client counts; a regular commute to the same studio usually does not.'}</p>`}`;
 }
 
 // ----- Taxes -----
@@ -431,8 +434,8 @@ function taxV() {
   const y = ui.year, s = B.schedule(D, y), qs = B.taxQuarters(D, y, today()), pct = +D.settings.setAside || 0;
   const pays = (D.taxpay || []).filter(x => +x.year === y).sort(B.byDate);
   const st = q => ({ paid: ['Paid', 'ok'], late: ['Past due', 'bad'], open: [q.daysLeft >= 0 ? `Due in ${plural(q.daysLeft, 'day')}` : 'Due', 'warn'], future: ['Not started', ''], none: ['Nothing owed', ''] }[q.status]);
-  return `<h2>Taxes for ${y}</h2><p class="lead">Self-employed people pay income tax four times a year as they go, called estimated taxes. Here's what to set aside for each payment, and what you've paid.</p>
-  <div class="qgrid">${qs.map(q => { const [t, c] = st(q); return `<article class="card q ${c}"><div class="qh"><b>Payment ${q.q}</b>${pill(t, c)}</div><div class="hint">Covers ${q.label} · due ${fdateY(q.due)}</div>
+  return `${head('Taxes for ' + y, '', 'tax')}<p class="lead">Self-employed people pay income tax four times a year as they go, called estimated taxes. Here's what to set aside for each payment, and what you've paid.</p>
+  <div class="qgrid${asList('tax')}">${qs.map(q => { const [t, c] = st(q); return `<article class="card q ${c}"><div class="qh"><b>Payment ${q.q}</b>${pill(t, c)}</div><div class="hint">Covers ${q.label} · due ${fdateY(q.due)}</div>
     <div class="act"><span>Profit in that time</span><b class="num">${money(q.profit)}</b></div><div class="act"><span>Suggested payment (${pct}%)</span><b class="num">${money(q.suggested)}</b></div><div class="act"><span>You've paid</span><b class="num">${money(q.paid)}</b></div>
     <button class="btn ${q.left > 0 ? '' : 'ghost'}" data-a="taxPay" data-q="${q.q}" data-amt="${q.left}">Record a payment</button></article>` }).join('')}</div>
   <p class="hint">The suggested amount is ${pct}% of profit, the set-aside rate from Settings. The real amount depends on your whole tax return, so check it with your accountant. Pay at <a href="https://www.irs.gov/payments/direct-pay" target="_blank" rel="noopener">irs.gov/payments</a>; your state may also want payments.</p>
@@ -508,10 +511,10 @@ function invoicesV() {
     <div class="hint">${money(i.total)} · ${fdateY(i.date)}${i.sentAt ? ` · emailed to ${esc(i.email)} on ${fdateY(i.sentAt)}` : ''}</div>${i.unconfirmed ? '<div class="hint">Google did not confirm this one. Look in your Gmail Sent folder to be sure it went out.</div>' : ''}
     <div class="hint">${esc((i.items || []).map(x => x.desc).join(', '))}</div>
     <div class="bact">${s.key !== 'paid' ? `<button class="btn" data-a="ivPaid" data-id="${esc(i.id)}">Mark paid</button>` : ''}<button class="btn ghost" data-a="ivEdit" data-id="${esc(i.id)}">${s.key === 'paid' ? 'Send again' : 'Edit or send again'}</button><button class="rb del" data-a="ivRemove" data-id="${esc(i.id)}">Delete</button></div></article>` };
-  return `${head('Invoices', '<button class="btn cta" data-a="newInvoice">+ New invoice</button>')}<p class="lead">Email a bill to a client from your own Gmail. It shows up under “Not paid yet” until you mark it paid. Then it counts as income, the day the money came in.</p>
+  return `${head('Invoices', '<button class="btn cta" data-a="newInvoice">+ New invoice</button>', 'invoices')}<p class="lead">Email a bill to a client from your own Gmail. It shows up under “Not paid yet” until you mark it paid. Then it counts as income, the day the money came in.</p>
   ${list.length ? `<div class="stats"><div><span>Waiting to be paid</span><b>${money(owed)}</b></div><div><span>Paid</span><b>${money(paid)}</b></div><div><span>Invoices sent</span><b>${list.length}</b></div></div>` : ''}
-  ${open.length ? `<h3>Not paid yet</h3><div class="qgrid">${open.map(card).join('')}</div>` : `<p class="empty">${list.length ? 'Everything has been paid.' : 'No invoices yet.<br><button class="btn" data-a="newInvoice" style="margin-top:12px">Send your first invoice</button>'}</p>`}
-  ${list.length > open.length ? `<details style="margin-top:16px"><summary><b>Paid (${list.length - open.length})</b></summary><div class="qgrid">${list.filter(i => st(i).key === 'paid').map(card).join('')}</div></details>` : ''}`;
+  ${open.length ? `<h3>Not paid yet</h3><div class="qgrid${asList('invoices')}">${open.map(card).join('')}</div>` : `<p class="empty">${list.length ? 'Everything has been paid.' : 'No invoices yet.<br><button class="btn" data-a="newInvoice" style="margin-top:12px">Send your first invoice</button>'}</p>`}
+  ${list.length > open.length ? `<details style="margin-top:16px"><summary><b>Paid (${list.length - open.length})</b></summary><div class="qgrid${asList('invoices')}">${list.filter(i => st(i).key === 'paid').map(card).join('')}</div></details>` : ''}`;
 }
 const ivRow = (i = {}) => `<div class="ivr"><input class="iD" aria-label="What it was for" placeholder="What it was for" maxlength="120" value="${esc(i.desc)}"><input class="iQ" aria-label="How many" placeholder="Qty" type="number" inputmode="decimal" min="0" step="any" value="${i.qty ?? 1}"><input class="iR" aria-label="Price each" type="number" inputmode="decimal" min="0" step="0.01" placeholder="$" value="${i.rate ?? ''}"><button type="button" class="rb del" data-a="ivDel" aria-label="Remove this line">✕</button></div>`;
 const ivItems = () => [...document.querySelectorAll('#ivRows .ivr')].map(r => ({ desc: r.querySelector('.iD').value, qty: r.querySelector('.iQ').value, rate: r.querySelector('.iR').value }));
@@ -571,11 +574,10 @@ function giftsV() {
     ${used.length ? `<div class="hint">Used: ${used.map(u => `${fdate(u.date)}${g.kind === 'package' ? '' : ' ' + money(u.amount)}`).join(', ')}</div>` : ''}
     ${g.sentAt ? `<div class="hint">Emailed to ${esc(g.email)} on ${fdateY(g.sentAt)}</div>` : ''}
     <div class="bact">${left ? `<button class="btn" data-a="useGift" data-id="${esc(g.id)}">Use it for a session</button><button class="btn ghost" data-a="emailGift" data-id="${esc(g.id)}">${g.sentAt ? 'Send again' : 'Email it'}</button>` : ''}<button class="rb" data-a="editGift" data-id="${esc(g.id)}">Edit</button><button class="rb del" data-del="gifts" data-id="${esc(g.id)}">Delete</button></div></article>` };
-  return `${head('Gift certificates &amp; packages', '<button class="btn cta" data-a="sellGift">+ Sell one</button>')}<p class="lead">Sell a gift certificate (a dollar amount) or a package (a set number of sessions), then use it up session by session. The sale counts as income the day it's paid for; using it later adds a $0 session so your client history stays complete.</p>
+  return `${head('Gift certificates &amp; packages', '<button class="btn cta" data-a="sellGift">+ Sell one</button>', 'gifts')}<p class="lead">Sell a gift certificate (a dollar amount) or a package (a set number of sessions), then use it up session by session. The sale counts as income the day it's paid for; using it later adds a $0 session so your client history stays complete.</p>
   ${D.gifts.length ? `<div class="stats"><div><span>Gift certificate money still owed</span><b>${money(s.owedGift)}</b></div><div><span>Package sessions still owed</span><b>${s.owedSessions}</b></div><div><span>Active</span><b>${open.length}</b></div></div>` : ''}
-  ${open.length ? `<h3>Active</h3><div class="qgrid">${open.map(card).join('')}</div>` : `<p class="empty">${D.gifts.length ? 'No active gift certificates or packages.' : 'None sold yet.'}</p>`}
-  ${done.length ? `<details style="margin-top:16px"><summary><b>Used up (${done.length})</b></summary><div class="qgrid">${done.map(card).join('')}</div></details>` : ''}
-  <div class="note">Some states have rules about gift certificate money, such as keeping it set aside or how long certificates must stay valid. Check your state's rules.</div>`;
+  ${open.length ? `<h3>Active</h3><div class="qgrid${asList('gifts')}">${open.map(card).join('')}</div>` : `<p class="empty">${D.gifts.length ? 'No active gift certificates or packages.' : 'None sold yet.'}</p>`}
+  ${done.length ? `<details style="margin-top:16px"><summary><b>Used up (${done.length})</b></summary><div class="qgrid${asList('gifts')}">${done.map(card).join('')}</div></details>` : ''}`;
 }
 
 // ----- Settings -----
@@ -1177,6 +1179,7 @@ const A = {
   pickAmt: b => { $('#fAmt').value = b.dataset.v; syncBankBox() },
   dupAttach: () => { if (!dup) return; const { ex, photo } = dup; setDoc(ref('receipts', ex.id), { img: photo, ts: Date.now() }).catch(saveErr); closeSheet(); put('expense', { ...ex, photo: true, receipt: true }); toast(`Photo added to ${ex.vendor || 'that expense'}.`) },
   dupNew: () => { if (dup) scanForm(dup.r, dup.photo, RC.crossCheck(dup.r, { expense: [], bank: D.bank })) },
+  lay: b => { ui.lay[b.dataset.p] = b.dataset.m; try { localStorage.setItem('wb_layout', JSON.stringify(ui.lay)) } catch (e) { } render() },
   incMode: b => { ui.incMode = b.dataset.m; ui.q = ''; render() },
   expMode: b => { ui.expMode = b.dataset.m; ui.q = ''; render() },
   bankTab: b => { ui.bankTab = b.dataset.m; render() },
