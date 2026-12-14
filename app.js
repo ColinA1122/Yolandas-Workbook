@@ -1095,6 +1095,7 @@ function batchPick() {
     const files = [...inp.files]; if (!files.length) return;
     closeSheet(); toast(`Getting ${plural(files.length, 'photo')} ready…`);
     const { added, bad } = await RQ.add(files);
+    if (added) go('receipts');
     toast(added ? `${plural(added, 'receipt')} added. I'll read ${added === 1 ? 'it' : 'them'} in the background.${bad ? ` ${plural(bad, 'photo')} could not be used.` : ''}` : 'I could not use those photos.');
   };
   inp.click();
