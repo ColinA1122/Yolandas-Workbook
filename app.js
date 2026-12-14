@@ -9,6 +9,7 @@ import * as G from './giftcard.js';
 import * as RC from './receipt.js';
 import * as DR from './drive.js';
 import * as XL from './xlsx.js';
+import * as H from './help.js';
 
 // ---------- helpers ----------
 const $ = s => document.querySelector(s);
@@ -524,6 +525,7 @@ function settingsV() {
     <div class="tools"><button class="btn" data-a="backup">Download a backup</button><label class="btn ghost" style="display:inline-grid;place-items:center">Restore a backup<input type="file" id="restore" accept=".json,application/json" hidden></label></div>
     <p class="hint">Restoring adds the entries in the file and updates matching ones; it never deletes anything.</p></div>
   <div class="card" style="margin-top:16px"><h3>Bank</h3><p class="hint" style="margin-top:0">${bankPriv && bankPriv.access ? `Linked: ${esc((bankPriv.accounts || []).map(a => a.name).join(', ') || 'checking…')}` : 'Not linked yet.'}</p><a class="btn ghost" href="#bank" style="display:inline-grid;place-items:center;text-decoration:none">Go to Bank</a></div>
+  <div class="card" style="margin-top:16px"><h3>Questions</h3><p class="hint" style="margin-top:0">The <b>?</b> Help button lets you email a question to this address when the answers there are not enough.</p><div class="fr" style="margin:0 0 10px"><label for="sHelp">Send questions to</label><input id="sHelp" type="email" inputmode="email" autocomplete="off" value="${esc(D.settings.helpEmail || '')}" placeholder="name@example.com"></div><button class="btn ghost" data-a="saveHelp">Save</button></div>
   <div class="card" style="margin-top:16px"><h3>Account</h3><p class="hint" style="margin-top:0">Signed in as ${esc(ui.user && ui.user.email)}</p><button class="btn ghost" data-a="signout">Sign out</button></div>
   <div class="card" style="margin-top:16px"><h3>Put it on your home screen</h3><p class="hint" style="margin-top:0"><b>iPhone:</b> open this page in Safari, tap the Share button, then <b>Add to Home Screen</b>.<br><b>Computer:</b> in Chrome or Edge, click the install icon at the right end of the address bar.</p></div></div></div>`;
 }
@@ -913,9 +915,54 @@ function useGiftForm(id) {
   });
 }
 
+
+// ---------- help ----------
+// the FAQ sheet: search or browse, jump to the screen, or email Colin a question
+const helpGo = go => { closeSheet(); if (go.startsWith('#')) location.hash = go; else if (go.startsWith('new:')) openForm(go.slice(4)); else if (A[go]) A[go]() };
+function helpList(q) {
+  const box = $('#hlist'); if (!box) return;
+  const item = f => `<details class="faq"><summary>${f.q}</summary><div class="ans">${f.a}${f.go ? `<br><button type="button" class="btn ghost" data-a="helpGo" data-go="${esc(f.go)}">${f.goLabel || 'Show me'}</button>` : ''}</div></details>`;
+  if (!q.trim()) box.innerHTML = H.TOPICS.map(([k, name]) => `<h4>${name}</h4>${H.FAQ.filter(f => f.t === k).map(item).join('')}`).join('');
+  else { const r = H.search(q); box.innerHTML = r.length ? r.map(item).join('') : `<p class="hnone">Nothing matches &ldquo;${esc(q.trim())}&rdquo;. Try fewer or different words, or ask Colin below.</p>` }
+  const open = box.querySelector('details'); if (q.trim() && open) open.open = true;
+}
+function helpSheet() {
+  const to = D.settings.helpEmail, canAsk = H.validEmail(to);
+  const f = openSheet(`<div class="helps"><h3>How can I help?</h3><p class="lead">Type what you are wondering about, or tap a question.</p>
+    <input class="hsearch" id="hq" type="search" enterkeyhint="search" autocomplete="off" placeholder="Search, e.g. receipt, tip, miles" aria-label="Search the help">
+    <div class="hlist" id="hlist"></div>
+    <div class="hask"><h4>Didn&rsquo;t find your answer?</h4>${canAsk ? `<p class="hint" style="margin:0">Ask Colin. It goes to him as an email from you, and he will reply to you.</p>
+      <textarea id="hMsg" rows="4" placeholder="Type your question here" aria-label="Your question"></textarea><div class="err" id="fErr" role="alert"></div>
+      <div class="row"><button type="button" class="btn" id="hSend">Send my question</button><a class="linkb" id="hMail" href="#">Use my email app instead</a></div>`
+      : `<p class="hint" style="margin:0">Ask Colin for help. (He can switch on a &ldquo;send a question&rdquo; box here in Settings.)</p>`}</div>
+    <div class="fbtn"><button type="button" class="btn ghost" data-a="close">Close</button></div></div>`);
+  helpList('');
+  $('#hq').oninput = e => helpList(e.target.value);
+  if (!canAsk) return;
+  const text = () => $('#hMsg').value.trim().slice(0, 3000);
+  $('#hMail').onclick = e => { const t = text(); if (!t) { e.preventDefault(); return ferr('Type your question first.') } e.currentTarget.href = `mailto:${to}?subject=${encodeURIComponent("A question from Yolanda's Workbook")}&body=${encodeURIComponent(t)}` };
+  $('#hSend').onclick = async () => {
+    const t = text(); if (!t) return ferr('Type your question first.');
+    const btn = $('#hSend'); btn.disabled = true; btn.textContent = 'Sending…'; ferr('');
+    try {
+      const token = await mailToken();
+      await G.sendGmail(token, H.buildQuestion({ from: ui.user.email, to, name: G.OWNER, question: t, where: ui.view }));
+      if (btn.isConnected) closeSheet();
+      toast('Sent to Colin. He will reply to your email.');
+    } catch (e) {
+      if (e.status === 401) mail = null;
+      if (!btn.isConnected) return toast('Your question was not sent.');
+      btn.disabled = false; btn.textContent = 'Send my question';
+      ferr(e.code === 'auth/popup-closed-by-user' ? 'Not sent. The Google window was closed.' : e.code === 'auth/popup-blocked' ? 'Allow pop-ups for this page, then tap Send again.' : e.code === 'auth/user-mismatch' ? `Choose ${ui.user.email} in the Google window.` : e.message);
+    }
+  };
+}
+
 // ---------- actions ----------
 const A = {
   close: closeSheet,
+  help: helpSheet, helpGo: b => helpGo(b.dataset.go),
+  saveHelp: () => { const v = ($('#sHelp').value || '').trim(); if (v && !H.validEmail(v)) return toast('That email address does not look right.'); putSettings({ helpEmail: v }); toast(v ? 'Saved. The Help box can now send questions.' : 'Saved.') },
   addMenu: () => openSheet(`<h3>What would you like to add?</h3><div class="pick"><button type="button" class="bigb" data-new="income">Record a session</button><button type="button" class="bigb alt" data-a="startTrip">Start a drive (counts the miles)</button><button type="button" class="bigb alt" data-a="scan">Scan a receipt</button><button type="button" class="bigb alt" data-new="expense">Add an expense</button><button type="button" class="bigb alt" data-new="trip">Log a business trip</button><button type="button" class="bigb alt" data-a="sellGift">Sell a gift certificate or package</button></div><div class="fbtn"><button type="button" class="btn ghost" data-a="close">Cancel</button></div>`),
   scan: scanReceipt,
   startTrip: driveStart, endTrip: driveEnd, resumeTrip: driveResume,

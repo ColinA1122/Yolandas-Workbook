@@ -239,3 +239,25 @@ body:has(.tripbar) .toast{bottom:calc(168px + env(safe-area-inset-bottom))}
   table.rep tr.sum td{background:#f1eafb!important;border-top:2px solid #3b2649;color:#3b2649;-webkit-print-color-adjust:exact;print-color-adjust:exact}
   .report::after{content:"Prepared with Yolanda's Workbook";display:block;margin-top:18px;font-size:9pt;font-style:italic;color:#5b3f86}
 }
+
+/* ---- help button and sheet ---- */
+.top{gap:12px}
+.helpb{display:inline-flex;align-items:center;gap:8px;min-height:44px;padding:4px 14px 4px 5px;border-radius:999px;border:1px solid var(--line);background:var(--card);color:var(--ink);font-family:var(--hf);font-weight:500}
+.helpb b{display:grid;place-items:center;width:34px;height:34px;border-radius:50%;background:#f08a6c;color:#2a1209;font-size:20px;line-height:1}
+@media(max-width:760px){.helpb{background:var(--plum2);color:#fff;border-color:#6a4d80;padding-right:12px}.helpb span{font-size:15px}}
+.helps h3{margin-bottom:4px}.helps .lead{margin-bottom:12px}
+.hsearch{width:100%;min-height:50px;border:1px solid var(--line);background:var(--card);border-radius:12px;padding:10px 14px;margin-bottom:12px}
+.hlist{display:grid;gap:8px}
+.hlist h4{margin:14px 0 2px;font-family:var(--hf);font-size:15px;color:var(--mut);text-transform:uppercase;letter-spacing:.04em}
+.faq{background:var(--card);border:1px solid var(--line);border-radius:12px}
+.faq>summary{padding:8px 14px;min-height:52px;font-weight:600;list-style:none;display:flex;justify-content:space-between;gap:10px}
+.faq>summary::-webkit-details-marker{display:none}
+.faq>summary::after{content:"+";font-size:22px;color:var(--lav);flex:none}
+.faq[open]>summary::after{content:"\2212"}
+.faq .ans{padding:0 14px 14px;line-height:1.55}
+.faq .ans .btn{margin-top:12px}
+.hask{margin-top:18px;border-top:1px solid var(--line);padding-top:14px}
+.hask h4{font-family:var(--hf);font-size:18px;margin-bottom:4px}
+.hask textarea{width:100%;min-height:96px;border:1px solid var(--line);background:var(--card);border-radius:10px;padding:10px 12px;resize:vertical;margin:8px 0}
+.hask .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.hnone{color:var(--mut);padding:8px 2px}
