@@ -244,7 +244,8 @@ body:has(.tripbar) .toast{bottom:calc(168px + env(safe-area-inset-bottom))}
 .top{gap:12px}
 .helpb{display:inline-flex;align-items:center;gap:8px;min-height:44px;padding:4px 14px 4px 5px;border-radius:999px;border:1px solid var(--line);background:var(--card);color:var(--ink);font-family:var(--hf);font-weight:500}
 .helpb b{display:grid;place-items:center;width:34px;height:34px;border-radius:50%;background:#f08a6c;color:#2a1209;font-size:20px;line-height:1}
-@media(max-width:760px){.helpb{background:var(--plum2);color:#fff;border-color:#6a4d80;padding-right:12px}.helpb span{font-size:15px}}
+@media(max-width:760px){.helpb{background:var(--plum2);color:#fff;border-color:#6a4d80;padding:4px;gap:0}.helpb span{display:none}.top{gap:6px;padding-right:10px}.yr select{padding:6px 6px;min-width:0}.helpb b{width:36px;height:36px}
+  .brand{min-width:0;gap:8px;padding-inline:2px}.brand img{width:34px;height:34px}.brand>div{min-width:0}.brand b{font-size:15.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.sync{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.side{min-width:0}}
 .helps h3{margin-bottom:4px}.helps .lead{margin-bottom:12px}
 .hsearch{width:100%;min-height:50px;border:1px solid var(--line);background:var(--card);border-radius:12px;padding:10px 14px;margin-bottom:12px}
 .hlist{display:grid;gap:8px}

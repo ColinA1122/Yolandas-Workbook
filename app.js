@@ -230,7 +230,6 @@ function years() {
 const reviewCount = () => D.bank.filter(t => t.status === 'review').length;
 function render() {
   document.title = D.settings.biz ? `${D.settings.biz} · Workbook` : "Yolanda's Workbook";
-  $('#bizName').textContent = D.settings.biz || "Yolanda's Workbook";
   syncText();
   $('#yearSel').innerHTML = years().map(y => `<option${y === ui.year ? ' selected' : ''}>${y}</option>`).join('');
   const rc = reviewCount();
@@ -277,7 +276,7 @@ function home() {
   const todo = todoItems();
   const cats = B.spendingByCat(D, `${y}-01-01`, `${y}-12-31`).slice(0, 6), cmax = Math.max(1, ...cats.map(c => c.amt));
   const unpaid = D.income.filter(x => !B.isPaid(x)), owed = unpaid.reduce((s, x) => s + (+x.amount || 0), 0);
-  return `${head('Dashboard', '<div class="hero"><button class="btn cta" data-new="income">+ Record a session</button><button class="btn ghost" data-a="startTrip"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 16V11l2-5h10l2 5v5M3 16h18M7 19v-3M17 19v-3"/><circle cx="8" cy="13" r=".6"/><circle cx="16" cy="13" r=".6"/></svg> Start a drive</button><button class="btn ghost" data-a="scan"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg> Scan a receipt</button><button class="btn ghost" data-new="expense">+ Add an expense</button><button class="btn ghost" data-new="trip">+ Log a trip</button></div>')}
+  return `${head('Dashboard', '<div class="hero"><button class="btn cta" data-new="income">+ Record a session</button><button class="btn ghost" data-a="startTrip"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 16V11l2-5h10l2 5v5M3 16h18M7 19v-3M17 19v-3"/><circle cx="8" cy="13" r=".6"/><circle cx="16" cy="13" r=".6"/></svg> Log a business trip (counts the miles)</button><button class="btn ghost" data-a="batchPick"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg> Scan receipts</button><button class="btn ghost" data-new="expense">+ Add an expense</button></div>')}
   <section class="tot">
     <div class="t big"><div class="k">Total profit in ${y}</div><div class="v">${money(t.profit)}</div><div class="s">${t.profit > 0 && pct ? `Set aside about ${money(t.profit * pct / 100)} for taxes (${pct}%)` : 'After expenses and mileage'}</div></div>
     <a class="t owe" href="#income"><div class="k">Outstanding</div><div class="v">${money(owed)}</div><div class="s">${unpaid.length ? `${plural(unpaid.length, 'session')} not paid yet` : 'Everyone has paid'}</div></a>
@@ -357,7 +356,7 @@ function expenseV() {
   const l = B.inYear(D.expense, ui.year).filter(x => match(x, ['vendor', 'note', 'method']) && (!ui.cat || x.cat === ui.cat) && (ui.flt !== 'noreceipt' || !x.receipt)).sort(B.byDate).reverse();
   const by = B.spendingByCat(D, `${ui.year}-01-01`, `${ui.year}-12-31`);
   const sel = `<select id="catF" aria-label="Category"><option value="">All categories</option>${B.CATS.map(c => `<option value="${c[0]}"${ui.cat === c[0] ? ' selected' : ''}>${esc(c[1])}</option>`).join('')}</select><label class="ck"><input type="checkbox" id="nrF"${ui.flt === 'noreceipt' ? ' checked' : ''}> Missing receipt only</label>`;
-  return `${head('Expenses', `<div class="acts2"><button class="btn cta" data-a="scan"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg> Scan a receipt</button><button class="btn ghost" data-new="expense">+ Add an expense</button><button class="btn ghost" data-a="batchPick">Add many receipts</button></div>`)}<p class="lead">What you spent on the business in ${ui.year}, sorted into the categories your tax return uses.</p>${sg}
+  return `${head('Expenses', `<div class="acts2"><button class="btn cta" data-a="batchPick"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg> Scan receipts</button><button class="btn ghost" data-new="expense">+ Add an expense</button></div>`)}<p class="lead">What you spent on the business in ${ui.year}, sorted into the categories your tax return uses.</p>${sg}
   <div class="chips">${by.map(c => `<button class="chip" data-a="catChip" data-c="${c.cat}">${esc(B.catShort(c.cat))}<b>${money(c.amt)}</b></button>`).join('')}</div>
   ${search('Search store, vendor, notes', sel)}
   ${l.length ? `<div class="scroll"><table class="stack"><thead><tr><th>Date</th><th>Paid to</th><th>Category</th><th>Receipt</th><th class="num">Amount</th><th></th></tr></thead><tbody>
@@ -416,7 +415,7 @@ function bankCard(t, s) {
 function tripV() {
   const r = B.rate(D.settings, ui.year), l = B.inYear(D.trip, ui.year).filter(x => match(x, ['purpose', 'note'])).sort(B.byDate).reverse(), mi = l.reduce((a, x) => a + (+x.miles || 0), 0);
   const fav = B.frequentTrips(D);
-  return `${head('Mileage', `<div class="acts2"><button class="btn cta" data-a="startTrip"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 16V11l2-5h10l2 5v5M3 16h18M7 19v-3M17 19v-3"/><circle cx="8" cy="13" r=".6"/><circle cx="16" cy="13" r=".6"/></svg> Start a drive</button><button class="btn ghost" data-new="trip">+ Log a trip by hand</button></div>`)}${waitingTrips()}<p class="lead">Business driving in ${ui.year}: trips to clients' homes, events, supply runs and classes. Deducted at ${(r * 100).toFixed(1)}¢ a mile, the IRS standard rate (you can change it in Settings).</p>
+  return `${head('Mileage', `<div class="acts2"><button class="btn cta" data-a="startTrip"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 16V11l2-5h10l2 5v5M3 16h18M7 19v-3M17 19v-3"/><circle cx="8" cy="13" r=".6"/><circle cx="16" cy="13" r=".6"/></svg> Log a business trip (counts the miles)</button></div>`)}${waitingTrips()}<p class="lead">Business driving in ${ui.year}: trips to clients' homes, events, supply runs and classes. Deducted at ${(r * 100).toFixed(1)}¢ a mile, the IRS standard rate (you can change it in Settings).</p>
   ${fav.length ? `<h3>Log a usual trip for today</h3><div class="chips">${fav.map((f, i) => `<button class="chip big" data-a="quickTrip" data-i="${i}">${esc(f.purpose)}<b>${f.miles} mi</b></button>`).join('')}</div>` : ''}
   ${search('Search trips')}
   ${l.length ? `<div class="scroll"><table class="stack"><thead><tr><th>Date</th><th>Where and why</th><th class="num">Miles</th><th class="num">Deduction</th><th></th></tr></thead><tbody>
@@ -1025,7 +1024,7 @@ function receiptsV() {
   <p class="lead">Pick a category for each store once. I’ll remember it, so next time these stores fill in by themselves.</p>
   ${busy ? `<section class="card rprog"><b>Reading your receipts… ${fin} of ${c.total}</b><div class="meter"><i style="width:${Math.round(100 * fin / c.total)}%"></i></div><p class="hint" style="margin:6px 0 0">You can leave this screen. The rest will show up here as they are read.${RC.engineMode ? '' : ' The first time takes a minute or two while the reader downloads.'}</p></section>` : ''}
   ${RQ.error ? `<section class="card warnbox"><b>${esc(RQ.error)}</b><div class="bact"><button class="btn" data-a="batchRetry">Try again</button></div></section>` : ''}
-  ${!rows.length && !busy ? `<p class="empty">No receipts waiting.<br><button class="btn" data-a="batchPick" style="margin-top:12px">Add many receipts</button></p>` : ''}
+  ${!rows.length && !busy ? `<p class="empty">No receipts waiting.<br><button class="btn" data-a="batchPick" style="margin-top:12px">Scan receipts</button></p>` : ''}
   ${groups.map(grp).join('')}
   ${help.length ? `<h3>Need a little help</h3>${help.map(r => `<section class="card rg">${row(r, true)}</section>`).join('')}` : ''}
   ${rows.length ? `<div class="rcsave"><button class="btn big" data-a="rcSave" id="rcSaveBtn">${rvCountText(rows)}</button></div>` : ''}`;
@@ -1099,7 +1098,7 @@ const A = {
   close: closeSheet,
   help: helpSheet, helpGo: b => helpGo(b.dataset.go),
   saveHelp: () => { const v = ($('#sHelp').value || '').trim(); if (v && !H.validEmail(v)) return toast('That email address does not look right.'); putSettings({ helpEmail: v }); toast(v ? 'Saved. The Help box can now send questions.' : 'Saved.') },
-  addMenu: () => openSheet(`<h3>What would you like to add?</h3><div class="pick"><button type="button" class="bigb" data-new="income">Record a session</button><button type="button" class="bigb alt" data-a="startTrip">Start a drive (counts the miles)</button><button type="button" class="bigb alt" data-a="scan">Scan a receipt</button><button type="button" class="bigb alt" data-a="batchPick">Add many receipts at once</button><button type="button" class="bigb alt" data-new="expense">Add an expense</button><button type="button" class="bigb alt" data-new="trip">Log a business trip</button><button type="button" class="bigb alt" data-a="sellGift">Sell a gift certificate or package</button></div><div class="fbtn"><button type="button" class="btn ghost" data-a="close">Cancel</button></div>`),
+  addMenu: () => openSheet(`<h3>What would you like to add?</h3><div class="pick"><button type="button" class="bigb" data-new="income">Record a session</button><button type="button" class="bigb alt" data-a="startTrip">Log a business trip (counts the miles)</button><button type="button" class="bigb alt" data-a="batchPick">Scan receipts</button><button type="button" class="bigb alt" data-new="expense">Add an expense</button><button type="button" class="bigb alt" data-a="sellGift">Sell a gift certificate or package</button></div><div class="fbtn"><button type="button" class="btn ghost" data-a="close">Cancel</button></div>`),
   scan: scanReceipt,
   batchPick, batchRetry: () => RQ.retry(), goReceipts: () => go('receipts'), rcSave: batchSave, rcDrop: b => batchDrop(b.dataset.id), rcPhoto: b => batchPhoto(b.dataset.id), rcAttach: b => batchAttach(b.dataset.id),
   startTrip: driveStart, endTrip: driveEnd, resumeTrip: driveResume,
