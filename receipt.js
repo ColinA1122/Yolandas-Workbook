@@ -58,7 +58,14 @@ function validDate(y, m, d, today) {
   const dt = new Date(y, m - 1, d); if (dt.getFullYear() !== y || dt.getMonth() !== m - 1 || dt.getDate() !== d) return '';
   const s = todayStr(dt); return s <= addDays(today, 1) && s >= addDays(today, -1100) ? s : '';
 }
+// lines near these words are the purchase date; lines about returns, expiry or a due date, or a browser's print stamp, are not
+const DATE_PREFER = /order\s*placed|ordered|order\s*date|date\s*paid|paid\s*on|purchase|trans(action)?\s*date/i;
+const DATE_IGNORE = /return|policy|expires?|window|valid|due\b|through|\bexp\b/i;
+const PRINT_STAMP = /^\s*\d{1,2}\/\d{1,2}\/\d{2,4},?\s*\d{1,2}:\d{2}\s*[ap]\.?m\.?\b|^\s*https?:\/\//i;
 export function findDate(lines, today = todayStr()) {
+  return dateIn(lines.filter(l => DATE_PREFER.test(l.text)), today) || dateIn(lines.filter(l => !DATE_IGNORE.test(l.text) && !PRINT_STAMP.test(l.text)), today) || dateIn(lines, today);
+}
+function dateIn(lines, today) {
   const M = 'jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec';
   for (const { text: t } of lines) {
     let m;
@@ -80,19 +87,40 @@ export function findVendor(lines) {
   return '';
 }
 const KEY = /grand\s*total|total\s*due|amount\s*due|balance\s*due|\btotal\b|\bamount\b|\bbalance\b/i;
+// words that mean "this is what was charged"; they beat a plain "total" line
+const STRONG = /grand\s*total|amount\s*paid|total\s*charged|new\s*total|balance\s*due|amount\s*due|order\s*total|total\s*due|total\s*amount|amount\s*charged/i;
+const NOT_TOTAL = /sub\s*-?\s*total|total\s*savings|savings|before\s*tax|total\s*tax|tax\s*total|total\s*items?|items?\s*total|total\s*qty|total\s*discount|you saved|points|item\(s\)|cash|tender|change|received/i;
 const SKIP = /sub\s*-?\s*total|\btax|\btip\b|gratuity|saving|discount|change|tender|cash|paid|received|before|points|items?\b/i;
 export function findTotal(lines) {
   const keyed = [];
-  for (const l of lines) if (KEY.test(l.text) && !SKIP.test(l.text)) { const a = amountsIn(l.text); if (a.length) keyed.push({ amt: a[a.length - 1], score: l.score }) }
+  const strong = [];
+  for (const l of lines) {
+    const a = amountsIn(l.text); if (!a.length) continue;
+    if (STRONG.test(l.text) && !NOT_TOTAL.test(l.text)) { strong.push({ amt: a[a.length - 1], score: l.score }); keyed.push(strong[strong.length - 1]) }
+    else if (KEY.test(l.text) && !SKIP.test(l.text)) keyed.push({ amt: a[a.length - 1], score: l.score });
+  }
   const all = [...new Set(lines.flatMap(l => amountsIn(l.text)))].filter(a => a > 0).sort((a, b) => b - a);
   // the last "total" line is the final charge (a restaurant's balance due comes after the tip)
-  const main = keyed.length ? keyed[keyed.length - 1] : all.length ? { amt: all[0], score: 0.5 } : null;
+  const main = strong.length ? strong[strong.length - 1] : keyed.length ? keyed[keyed.length - 1] : all.length ? { amt: all[0], score: 0.5 } : null;
   const alt = [...new Set([...keyed.map(k => k.amt).reverse(), ...all])].filter(a => !main || a !== main.amt).slice(0, 4);
   return { total: main ? main.amt : 0, low: !main || main.score < 0.8, alt };
 }
+// stores worth recognizing by name anywhere near the top of the receipt (or anywhere, for online orders)
+const STORES = [
+  ['Uber Eats', /uber\s*eats/i, 1], ['DoorDash', /door\s*dash/i, 1], ['Grubhub', /grub\s*hub/i, 1], ['Amazon', /amazon|amzn/i, 1],
+  ['Home Depot', /home\s*depot|homedepot/i], ["Lowe's", /lowe'?s home|\blowes\b/i], ['Ace Hardware', /ace\s*hardware/i], ['Harbor Freight', /harbor\s*freight/i],
+  ['Best Buy', /best\s*buy/i], ['Staples', /staples/i], ['Office Depot', /office\s*depot|officemax/i], ['Walmart', /walmart|wal-mart/i], ['Target', /\btarget\b/i],
+  ['Costco', /costco/i], ["Sam's Club", /sam'?s club/i], ['FedEx', /\bfedex\b/i], ['UPS', /\bups store|\bunited parcel/i], ['USPS', /\busps\b|postal service/i],
+  ['Walgreens', /walgreens/i], ['Publix', /publix/i], ['Starbucks', /starbucks/i], ['Chipotle', /chipotle/i], ['Panera', /panera/i],
+];
+export function findStore(lines) {
+  const top = lines.slice(0, 12).map(l => l.text).join(' '), all = lines.map(l => l.text).join(' ');
+  const hit = STORES.find(([, re, anywhere]) => re.test(anywhere ? all : top));
+  return hit ? hit[0] : '';
+}
 export function parseReceipt(items, today = todayStr()) {
   const lines = groupLines(items), t = findTotal(lines), all = lines.map(l => l.text).join(' ');
-  return { vendor: findVendor(lines), date: findDate(lines, today), total: t.total, alt: t.alt, low: t.low, method: /debit/i.test(all) ? 'Debit card' : /visa|master\s*card|amex|american express|discover|credit/i.test(all) ? 'Credit card' : /\bcash\b/i.test(all) && !/change/i.test(all) ? 'Cash' : '', lines: lines.map(l => l.text) };
+  return { vendor: findStore(lines) || findVendor(lines), date: findDate(lines, today), total: t.total, alt: t.alt, low: t.low, method: /debit/i.test(all) ? 'Debit card' : /visa|master\s*card|amex|american express|discover|credit/i.test(all) ? 'Credit card' : /\bcash\b/i.test(all) && !/change/i.test(all) ? 'Cash' : '', lines: lines.map(l => l.text) };
 }
 
 // ---------- not twice: compare with what is already in the books ----------
